@@ -359,6 +359,8 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          # 只取本项目的产物，排除 buildx GHA 缓存生成的 .dockerbuild artifact
+          pattern: "mugshot-*"
           merge-multiple: true
           path: dist
 
@@ -396,6 +398,8 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          # 只取本项目的产物，排除 buildx GHA 缓存生成的 .dockerbuild artifact
+          pattern: "mugshot-*"
           merge-multiple: true
           path: dist
 
