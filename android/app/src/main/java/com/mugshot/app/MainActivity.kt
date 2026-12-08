@@ -22,6 +22,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(R.layout.activity_main)
+        // 应用内全屏：隐藏顶部时间/电量状态栏
+        ImmersiveUi.hideStatusBar(this)
         // 毛玻璃：API 31+ 对背景层做实时模糊
         GlassUi.applyBackdropBlur(findViewById(R.id.backdrop))
         val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)

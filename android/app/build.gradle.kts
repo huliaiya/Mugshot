@@ -67,6 +67,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // LSPosed 模块入口：仅编译期依赖，运行时由 LSPosed 在系统进程注入
+    compileOnly("de.robv.android.xposed:api:82")
     // Shizuku：可选增强（自动授权使用情况权限、后台保活命令），未安装时全部能力自动降级
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

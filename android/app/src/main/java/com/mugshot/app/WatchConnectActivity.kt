@@ -31,6 +31,7 @@ class WatchConnectActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_watch_connect)
+        ImmersiveUi.hideStatusBar(this)
         status = findViewById(R.id.connect_status)
         list = findViewById(R.id.connect_list)
         findViewById<View>(R.id.btn_connect_back).setOnClickListener { finish() }

@@ -54,11 +54,22 @@ object VendorHelper {
 
     /** 跳转"使用情况访问权限"设置页（前台应用采集必需） */
     fun openUsageAccessSettings(activity: Activity) {
-        try {
-            activity.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
-        } catch (_: Exception) {
-            openAppDetails(activity)
-        }
+        // 优先打开「本应用」的使用情况访问页（Android 10+ 支持带 package），
+        // 避免只落到「健康使用设备 / Digital Wellbeing」总入口而找不到本应用开关。
+        val appPage = Intent(
+            Settings.ACTION_USAGE_ACCESS_SETTINGS,
+            Uri.parse("package:${activity.packageName}"),
+        )
+        if (startActivitySafely(activity, appPage)) return
+        if (startActivitySafely(activity, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) return
+        openAppDetails(activity)
+    }
+
+    private fun startActivitySafely(activity: Activity, intent: Intent): Boolean = try {
+        activity.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
     }
 
     /** 按厂商尝试跳转自启动管理页；失败回退应用详情页 */

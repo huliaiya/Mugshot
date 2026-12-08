@@ -21,6 +21,7 @@ class PrivacyActivity : AppCompatActivity() {
             return
         }
         setContentView(R.layout.activity_privacy)
+        ImmersiveUi.hideStatusBar(this)
 
         findViewById<TextView>(R.id.privacy_text).apply {
             text = buildPrivacyText()

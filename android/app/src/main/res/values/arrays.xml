@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- LSPosed 默认作用域：系统（android）。用户在 LSPosed 里安装本模块后会自动勾选 -->
+<resources>
+    <string-array name="xposed_scope">
+        <item>android</item>
+    </string-array>
+</resources>
