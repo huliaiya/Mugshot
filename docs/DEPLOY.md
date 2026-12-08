@@ -94,7 +94,26 @@ cd server && docker compose up -d
 - 升级：`docker compose pull && docker compose up -d`，`./data` 中的配置与历史数据保留；容器内不要用 `--update`，更新镜像即更新服务端
 - 镜像标签：`dev` 跟随 master 最新构建；打 `v*` tag 时另推 `latest`、`<版本>`、`<主>.<次>`
 
-### 1.4 方式四：手动部署
+### 1.5 方式五：Windows 10 及以上（64 位）
+
+每次构建会产出两个 zip，dev 预发布里另有固定名 `mugshot-windows-amd64-dev.zip` / `mugshot-windows-arm64-dev.zip`：
+
+| 包 | 内容 | 适用 |
+| --- | --- | --- |
+| `mugshot-windows-amd64_<构建哈希>.zip` | `mugshot-server.exe` + `mugshot-gui.exe` + 启动脚本 | Windows 10/11 x64 |
+| `mugshot-windows-arm64_<构建哈希>.zip` | `mugshot-server.exe` + 启动脚本 | Windows 10/11 on ARM（GUI 暂未提供 arm64） |
+
+使用步骤：
+
+1. 解压后双击 `start-server.bat` 启动服务端，首次运行在本目录生成 `config.json` 与随机 Token
+2. 打开 `config.json` 复制 `token`；`curl http://127.0.0.1:8080/health` 验证服务
+3. 需要图形面板时双击 `start-gui.bat`（"运行日志/启停服务"为 Linux 专用，Windows 下请直接管理 `mugshot-server.exe`）
+4. 开机自启：右键 `install-autostart.ps1` → 以管理员身份运行，会注册计划任务 `MugshotServer` 并放行 TCP 8080
+5. App 与插件填 Windows 机器的局域网地址（如 `http://192.168.1.10:8080`）和同一个 Token
+
+> Windows 包均为 64 位；升级时退出服务端后用新包覆盖 exe 即可，`config.json` 与 `data` 目录保留。
+
+### 1.6 方式六：手动部署
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin mugshot
@@ -377,6 +396,7 @@ App 启动与每日会检查 GitHub Releases（主源 api.github.com，失败自
 | build-android | push android/** 或 tag `v*` | 已签名 release APK（包名 `com.Mugshot.huli`） |
 | build-linux | push 或 tag `v*` | Ubuntu 与 Debian 13 各一套（ARM64/x86_64）：`mugshot-server_<构建哈希>_<arch>.deb`（内含 GUI 面板，Debian 13 版本名带 `_debian13`）、`mugshot-server_linux_<arch>_<构建哈希>.tar.gz`、裸二进制（固定名，供服务端自更新）、`mugshot-gui_linux_<arch>`、`mugshot-plugin_<ver>.tar.gz` |
 | docker | push 或 tag `v*` | 多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7，每次构建都推）；tag 构建另推 `latest`、版本号与主次版本号 |
+| windows | push 或 tag `v*` | `mugshot-windows-amd64_<构建哈希>.zip`（服务端 + GUI）与 `mugshot-windows-arm64_<构建哈希>.zip`（仅服务端），Windows 10+ |
 
 服务端软件版本号 = 构建时的 Git 短哈希（`mugshot-server --version`、`/version` 接口可见）；更新检查按发布 tag 比较，与产物名中的哈希互不影响。
 

@@ -133,7 +133,7 @@ alias: "群主"
 
 ## 快速开始
 
-1. 部署 `mugshot-server`（Ubuntu / Debian 13 / Docker，ARM64、x86_64 与 NAS 常见 armv7 均支持）：`.deb` 直接 `sudo apt install ./xxx.deb`（Debian 13 选文件名带 `_debian13` 的包），装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart`；Docker/NAS 用多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7）或 `server/docker-compose.yml` 一键起，详见 `docs/DEPLOY.md`
+1. 部署 `mugshot-server`（Ubuntu / Debian 13 / Windows 10+ / Docker，ARM64、x86_64 与 NAS 常见 armv7 均支持）：`.deb` 直接 `sudo apt install ./xxx.deb`（Debian 13 选文件名带 `_debian13` 的包），装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart`；Windows 解压 zip 后双击 `start-server.bat`；Docker/NAS 用多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7）或 `server/docker-compose.yml` 一键起，详见 `docs/DEPLOY.md`
 2. 安装插件到 TRSS-Yunzai 的 `plugins/` 目录：`git clone -b main https://github.com/huliaiya/Mugshot.git mugshot`（`main` 分支根目录即插件本体，完整源码在 `master`），配置 `config/mugshot.yaml`（服务端地址与 Token，与 App 共用同一个）
 3. 安装 Mugshot APK（Release 下载，已签名，包名 `com.Mugshot.huli`，可直接安装），同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
 

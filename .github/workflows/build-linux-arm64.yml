@@ -292,9 +292,68 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  windows:
+    # Windows 10+（64 位）：amd64 提供服务端 + 图形面板；arm64 仅服务端（GUI 需 arm64 mingw 工具链）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Determine version
+        id: ver
+        run: echo "version=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Build server (windows/amd64, windows/arm64)
+        working-directory: server
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../dist-win/amd64 ../dist-win/arm64
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=${arch} go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.version=${{ steps.ver.outputs.version }} -X main.commit=${{ steps.ver.outputs.version }}" \
+              -o "../dist-win/${arch}/mugshot-server.exe" .
+          done
+
+      - name: Build GUI (windows/amd64)
+        working-directory: server
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+          CC: x86_64-w64-mingw32-gcc
+        run: go build -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui" -o ../dist-win/amd64/mugshot-gui.exe ./cmd/mugshot-gui
+
+      - name: Package
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          cp server/windows/start-server.bat server/windows/start-gui.bat \
+             server/windows/install-autostart.ps1 server/windows/README-windows.txt dist-win/amd64/
+          cp server/windows/start-server.bat server/windows/install-autostart.ps1 \
+             server/windows/README-windows.txt dist-win/arm64/
+          (cd dist-win/amd64 && zip -qr "../../mugshot-windows-amd64_${V}.zip" .)
+          (cd dist-win/arm64 && zip -qr "../../mugshot-windows-arm64_${V}.zip" .)
+          ls -lh mugshot-windows-*.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mugshot-windows
+          path: mugshot-windows-*.zip
+
   dev-release:
     if: "!startsWith(github.ref, 'refs/tags/v')"
-    needs: [server, plugin, server-debian13]
+    needs: [server, plugin, server-debian13, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
@@ -320,15 +379,18 @@ jobs:
             cp dist/mugshot-gui_debian13_${arch} dist/mugshot-gui-dev-debian13-${arch}
           done
           cp dist/mugshot-plugin_*.tar.gz dist/mugshot-plugin-dev.tar.gz
+          # Windows 10+ 产物（amd64 含 GUI，arm64 仅服务端）
+          cp dist/mugshot-windows-amd64_*.zip dist/mugshot-windows-amd64-dev.zip
+          cp dist/mugshot-windows-arm64_*.zip dist/mugshot-windows-arm64-dev.zip
           gh release view dev --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease \
               --title "Mugshot 开发构建" \
-              --notes "每次推送 master 自动编译：APK、服务端 Ubuntu/Debian 13 的 Linux ARM64/x86_64 产物，以及多架构 Docker 镜像 ghcr.io/huliaiya/mugshot:dev（amd64/arm64/armv7），均为最新提交构建。"
+              --notes "每次推送 master 自动编译：APK、服务端 Ubuntu/Debian 13 的 Linux ARM64/x86_64 产物、Windows 10+ 的 amd64/arm64 包，以及多架构 Docker 镜像 ghcr.io/huliaiya/mugshot:dev（amd64/arm64/armv7），均为最新提交构建。"
           gh release upload dev dist/*-dev* --clobber --repo "$GITHUB_REPOSITORY"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, plugin, server-debian13]
+    needs: [server, plugin, server-debian13, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

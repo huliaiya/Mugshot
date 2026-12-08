@@ -29,3 +29,5 @@ temp/
 server/*.deb
 server/cmd/mugshot-gui/mugshot-gui
 ci-artifacts/
+dist-win/
+mugshot-windows-*.zip

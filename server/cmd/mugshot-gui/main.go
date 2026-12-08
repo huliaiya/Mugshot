@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -412,6 +413,14 @@ func (u *ui) setupTray(a fyne.App, w fyne.Window) bool {
 // controlService 通过 pkexec + systemctl 控制 mugshot-server，并在界面上反馈结果。
 // 托盘菜单与设置页按钮共用同一入口，保证行为一致。
 func (u *ui) controlService(action, label string) {
+	// Windows 没有 pkexec/systemctl，服务进程由 start-server.bat 管理
+	if runtime.GOOS == "windows" {
+		msg := "Windows 下请用 start-server.bat 启动或关闭 mugshot-server.exe（GUI 暂不托管服务进程）"
+		if u.ctlResult != nil {
+			u.ctlResult.SetText(msg)
+		}
+		return
+	}
 	if u.ctlResult != nil {
 		u.ctlResult.SetText("正在" + label + "……（如弹出授权窗口请确认）")
 	}
