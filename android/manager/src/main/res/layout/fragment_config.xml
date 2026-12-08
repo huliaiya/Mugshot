@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="20dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:text="服务器设置"
+            android:textColor="@color/text_main"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView style="@style/ConfigLabel" android:text="监听地址（host:port）" />
+            <EditText
+                android:id="@+id/cfg_listen"
+                style="@style/ConfigInput"
+                android:hint=":8080"
+                android:inputType="text" />
+
+            <TextView style="@style/ConfigLabel" android:text="上报限流（次/分钟，1-100000）" />
+            <EditText
+                android:id="@+id/cfg_rate"
+                style="@style/ConfigInput"
+                android:inputType="number" />
+
+            <TextView style="@style/ConfigLabel" android:text="数据保留（天，1-3650）" />
+            <EditText
+                android:id="@+id/cfg_retention"
+                style="@style/ConfigInput"
+                android:inputType="number" />
+
+            <TextView style="@style/ConfigLabel" android:text="离线判定（秒，5-86400）" />
+            <EditText
+                android:id="@+id/cfg_timeout"
+                style="@style/ConfigInput"
+                android:inputType="number" />
+
+            <TextView style="@style/ConfigLabel" android:text="GitHub 下载镜像（可留空）" />
+            <EditText
+                android:id="@+id/cfg_mirror"
+                style="@style/ConfigInput"
+                android:hint="https://ghfast.top"
+                android:inputType="textUri" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/cfg_autocheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="自动检查更新"
+                android:textColor="@color/text_main" />
+
+            <Button
+                android:id="@+id/cfg_save"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="20dp"
+                android:text="保存设置" />
+
+            <ProgressBar
+                android:id="@+id/cfg_progress"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="10dp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="统一 Token"
+                android:textColor="@color/text_main"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/cfg_token"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/text_sub"
+                android:textIsSelectable="true"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/cfg_regen"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="重新生成 Token" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:lineSpacingMultiplier="1.4"
+            android:text="保存后即时生效，无需重启。修改监听端口会热切换：若改了端口，本 App 仍需用新地址重新连接。轮换 Token 后旧 Token 立即失效。"
+            android:textColor="@color/text_sub"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>

@@ -1,0 +1,69 @@
+package com.mugshot.manager
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+class ApiException(val code: Int, message: String) : Exception(message)
+
+/**
+ * 服务器 REST API 封装（同步，调用方需在 IO 线程 / 协程 Dispatchers.IO 中使用）。
+ * 所有受保护接口通过 Authorization: Bearer <token> 鉴权。
+ */
+class ApiClient(baseUrl: String, private val token: String) {
+
+    private val base = baseUrl.trimEnd('/')
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+        val rb = Request.Builder()
+            .url(base + path)
+            .header("Authorization", "Bearer $token")
+        if (method == "POST") {
+            val payload = (body?.toString() ?: "{}")
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            rb.post(payload)
+        }
+        return client.newCall(rb.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
+            if (resp.code == 401) throw ApiException(401, "令牌无效或已被轮换，请重新填写 Token")
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" })
+            }
+            json
+        }
+    }
+
+    fun health(): Health = Health.from(call("/health"))
+
+    /** GET /version：版本与最新发布检查（无需鉴权，但带 token 无妨）。 */
+    fun versionInfo(): JSONObject = call("/version")
+
+    fun devices(): List<DeviceItem> {
+        val arr = call("/devices").optJSONArray("devices")
+        val out = ArrayList<DeviceItem>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            out.add(DeviceItem.from(arr.getJSONObject(i)))
+        }
+        return out
+    }
+
+    fun config(): ServerConfig = ServerConfig.from(call("/admin/config"))
+
+    /** 提交设置补丁，返回服务端 note（如"已保存并即时生效"）。 */
+    fun saveConfig(patch: JSONObject): String =
+        call("/admin/config", "POST", patch).optString("note", "已保存")
+
+    /** 设备管理：hide（移除，保留历史）/ unhide（恢复）/ delete（彻底删除）。 */
+    fun deviceAction(id: String, action: String) {
+        call("/devices", "POST", JSONObject().put("device", id).put("action", action))
+    }
+}

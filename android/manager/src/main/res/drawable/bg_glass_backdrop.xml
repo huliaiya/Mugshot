@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  毛玻璃背景层：竖向渐变打底 + 两个彩色柔光斑。
+  深浅色通过 @color/glass_* 自动切换（values / values-night）。
+  API 31+ 会在代码里对这一层再做一次实时模糊（见 GlassUi），
+  半透明卡片叠在其上即呈现磨砂玻璃质感。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="270"
+                android:endColor="@color/glass_bg_bottom"
+                android:startColor="@color/glass_bg_top"
+                android:type="linear" />
+        </shape>
+    </item>
+
+    <item
+        android:width="360dp"
+        android:height="360dp"
+        android:gravity="top|end">
+        <shape android:shape="oval">
+            <gradient
+                android:endColor="@android:color/transparent"
+                android:gradientRadius="190dp"
+                android:startColor="@color/glass_blob_a"
+                android:type="radial" />
+        </shape>
+    </item>
+
+    <item
+        android:width="320dp"
+        android:height="320dp"
+        android:gravity="bottom|start">
+        <shape android:shape="oval">
+            <gradient
+                android:endColor="@android:color/transparent"
+                android:gradientRadius="170dp"
+                android:startColor="@color/glass_blob_b"
+                android:type="radial" />
+        </shape>
+    </item>
+</layer-list>

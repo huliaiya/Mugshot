@@ -1,0 +1,135 @@
+package com.mugshot.manager
+
+import android.app.AlertDialog
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import android.widget.Toast
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 设备页：设备卡片列表，下拉刷新 + 5 秒自动刷新，支持移除 / 删除设备。 */
+class DevicesFragment : Fragment() {
+
+    private lateinit var adapter: DeviceAdapter
+    private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var summary: TextView
+    private lateinit var empty: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            load(showSpinner = false)
+            handler.postDelayed(this, 5000)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
+    ): View {
+        val v = inflater.inflate(R.layout.fragment_devices, container, false)
+        swipe = v.findViewById(R.id.swipe)
+        summary = v.findViewById(R.id.devices_summary)
+        empty = v.findViewById(R.id.devices_empty)
+        val recycler = v.findViewById<RecyclerView>(R.id.devices_list)
+        recycler.layoutManager = LinearLayoutManager(requireContext())
+        adapter = DeviceAdapter { showActions(it) }
+        recycler.adapter = adapter
+        swipe.setOnRefreshListener { load(showSpinner = true) }
+        load(showSpinner = true)
+        return v
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Prefs.autoRefresh) handler.postDelayed(tick, 5000)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(tick)
+    }
+
+    private fun load(showSpinner: Boolean) {
+        if (showSpinner) swipe.isRefreshing = true
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result: Any = withContext(Dispatchers.IO) {
+                try {
+                    val api = ApiClient(Prefs.serverUrl, Prefs.token)
+                    Pair(api.health(), api.devices())
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            if (view == null) return@launch
+            swipe.isRefreshing = false
+            when (result) {
+                is Pair<*, *> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val devices = result.second as List<DeviceItem>
+                    val health = result.first as Health
+                    summary.text = "在线 ${health.devicesOnline} / 共 ${health.devicesTotal} 台"
+                    empty.visibility = if (devices.isEmpty()) View.VISIBLE else View.GONE
+                    adapter.submit(devices)
+                }
+                is Exception -> {
+                    if (showSpinner) {
+                        Toast.makeText(requireContext(), "刷新失败：${result.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showActions(d: DeviceItem) {
+        val options = arrayOf("从列表移除（保留历史）", "彻底删除")
+        AlertDialog.Builder(requireContext())
+            .setTitle(d.name)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> doAction(d, "hide")
+                    1 -> confirmDelete(d)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmDelete(d: DeviceItem) {
+        AlertDialog.Builder(requireContext())
+            .setTitle("彻底删除")
+            .setMessage("将删除 ${d.name} 及其全部历史数据，不可恢复。确定？")
+            .setPositiveButton("删除") { _, _ -> doAction(d, "delete") }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun doAction(d: DeviceItem, action: String) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val err = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(Prefs.serverUrl, Prefs.token).deviceAction(d.id, action)
+                    null
+                } catch (e: Exception) {
+                    e.message
+                }
+            }
+            if (err == null) {
+                Toast.makeText(requireContext(), "已完成", Toast.LENGTH_SHORT).show()
+                load(showSpinner = true)
+            } else {
+                Toast.makeText(requireContext(), "操作失败：$err", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}

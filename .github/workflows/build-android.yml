@@ -40,6 +40,7 @@ jobs:
         run: |
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
           "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs app/build/outputs/apk/release/*.apk
+          "$ANDROID_HOME/build-tools/$BT/apksigner" verify --print-certs manager/build/outputs/apk/release/*.apk
 
       - name: Rename artifact
         working-directory: android
@@ -47,10 +48,13 @@ jobs:
           VER=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             NAME="Mugshot-${GITHUB_REF_NAME#v}-release.apk"
+            MGR_NAME="Mugshot-Manager-${GITHUB_REF_NAME#v}-release.apk"
           else
             NAME="Mugshot-dev-release.apk"
+            MGR_NAME="Mugshot-Manager-dev-release.apk"
           fi
           cp app/build/outputs/apk/release/*.apk "$NAME"
+          cp manager/build/outputs/apk/release/*.apk "$MGR_NAME"
           echo "VER=$VER" >> "$GITHUB_ENV"
           ls -la *.apk
 
@@ -81,4 +85,4 @@ jobs:
             gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease \
               --title "Mugshot 开发构建" \
               --notes "每次推送 master 自动编译：APK（版本 ${VER}）与服务端 Linux ARM64 产物，均为最新提交构建。"
-          gh release upload dev android/Mugshot-dev-release.apk --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload dev android/Mugshot-dev-release.apk android/Mugshot-Manager-dev-release.apk --clobber --repo "$GITHUB_REPOSITORY"

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色主题：状态栏使用浅色图标；浅色见 values/bools.xml -->
+<resources>
+    <bool name="light_status_bar">false</bool>
+</resources>

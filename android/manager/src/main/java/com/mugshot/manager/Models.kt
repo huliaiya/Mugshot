@@ -1,0 +1,92 @@
+package com.mugshot.manager
+
+import org.json.JSONObject
+
+/** 设备列表项，对应服务端 DeviceView（Device + online）。 */
+data class DeviceItem(
+    val id: String,
+    val name: String,
+    val model: String,
+    val online: Boolean,
+    val lastReportAt: Long,
+    val reportCount: Long,
+    val battery: Int,
+    val charging: Boolean,
+    val screenOn: Boolean,
+    val networkType: String,
+    val foregroundApp: String,
+    val heartRate: Int,
+    val steps: Int,
+) {
+    companion object {
+        fun from(o: JSONObject): DeviceItem {
+            val payload = o.optJSONObject("last_report")?.optJSONObject("payload")
+            val watch = payload?.optJSONObject("watch")
+            return DeviceItem(
+                id = o.optString("device_id"),
+                name = o.optString("device_name").ifBlank { o.optString("device_id") },
+                model = o.optString("model"),
+                online = o.optBoolean("online"),
+                lastReportAt = o.optLong("last_report_at"),
+                reportCount = o.optLong("report_count"),
+                battery = payload?.optInt("battery_level", -1) ?: -1,
+                charging = payload?.optBoolean("charging") ?: false,
+                screenOn = payload?.optBoolean("screen_on") ?: false,
+                networkType = payload?.optString("network_type") ?: "",
+                foregroundApp = payload?.optString("foreground_app") ?: "",
+                heartRate = watch?.optInt("heart_rate", 0) ?: 0,
+                steps = watch?.optInt("steps", 0) ?: 0,
+            )
+        }
+    }
+}
+
+/** 服务端设置视图，对应 GET /admin/config。 */
+data class ServerConfig(
+    var listen: String,
+    var token: String,
+    var dataDir: String,
+    var reportRatePerMin: Int,
+    var retentionDays: Int,
+    var onlineTimeoutSec: Int,
+    var githubRepo: String,
+    var githubMirror: String,
+    var updateAutoCheck: Boolean,
+    var updateAutoApply: Boolean,
+) {
+    companion object {
+        fun from(o: JSONObject) = ServerConfig(
+            listen = o.optString("listen"),
+            token = o.optString("token"),
+            dataDir = o.optString("data_dir"),
+            reportRatePerMin = o.optInt("report_rate_per_min", 30),
+            retentionDays = o.optInt("retention_days", 7),
+            onlineTimeoutSec = o.optInt("online_timeout_sec", 120),
+            githubRepo = o.optString("github_repo"),
+            githubMirror = o.optString("github_mirror"),
+            updateAutoCheck = o.optBoolean("update_auto_check"),
+            updateAutoApply = o.optBoolean("update_auto_apply"),
+        )
+    }
+}
+
+/** 服务器健康信息，对应 GET /health。 */
+data class Health(
+    val version: String,
+    val commit: String,
+    val go: String,
+    val uptimeSec: Long,
+    val devicesTotal: Int,
+    val devicesOnline: Int,
+) {
+    companion object {
+        fun from(o: JSONObject) = Health(
+            version = o.optString("version"),
+            commit = o.optString("commit"),
+            go = o.optString("go"),
+            uptimeSec = o.optLong("uptime_sec"),
+            devicesTotal = o.optInt("devices_total"),
+            devicesOnline = o.optInt("devices_online"),
+        )
+    }
+}

@@ -20,3 +20,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Mugshot"
 include(":app")
+include(":manager")
