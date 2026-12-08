@@ -1,7 +1,8 @@
-# mugshot-server Linux 构建（ARM64 + x86_64，适配 Ubuntu 22.04/24.04/26.04 服务器）
+# mugshot-server Linux 构建（ARM64 + x86_64，适配 Ubuntu 22.04/24.04/26.04 与 Debian 13 服务器）
 # - push 到 master/main：构建并刷新滚动预发布 dev（tar.gz + 裸二进制 + 插件包）
 # - push tag v* 时：构建并附加到 GitHub Release（tar.gz + 裸二进制）
 # - 同时打包 Yunzai 插件目录为 mugshot-plugin.tar.gz，供插件更新器下载
+# - Debian 13 (trixie) 单独原生构建一份桌面端 GUI + 服务端，产物带 debian13 标识
 name: build-linux
 
 on:
@@ -112,6 +113,93 @@ jobs:
             mugshot-gui_linux_${{ matrix.arch }}
             mugshot-server_*_${{ matrix.arch }}.deb
 
+  server-debian13:
+    # Debian 13 (trixie) 原生构建：桌面端 GUI 与服务端都基于 trixie 的 glibc 与图形库编译，
+    # 产物统一带 debian13 标识，和 Ubuntu 构建的同名包区分，互不覆盖。
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:trixie
+    steps:
+      # 容器任务在 checkout 前需要自备 git；同时装好 Fyne(GUI) 的 cgo/OpenGL/X11/Wayland 依赖
+      - name: Install Debian 13 build toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils build-essential pkg-config \
+            libgl1-mesa-dev xorg-dev libgbm-dev libwayland-dev libxkbcommon-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+
+      - name: Determine version
+        id: ver
+        run: |
+          echo "version=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "release_tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_tag=0.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test
+        working-directory: server
+        env:
+          CGO_ENABLED: "1"
+        run: go test ./...
+
+      - name: Build server (debian13/${{ matrix.arch }})
+        working-directory: server
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${{ steps.ver.outputs.version }} -X main.releaseTag=${{ steps.ver.outputs.release_tag }} -X main.commit=${GITHUB_SHA::8}" \
+            -o mugshot-server .
+
+      - name: Build GUI (debian13/${{ matrix.arch }})
+        working-directory: server
+        run: go build -trimpath -ldflags "-s -w" -o mugshot-gui ./cmd/mugshot-gui
+
+      - name: Build .deb package (debian13)
+        working-directory: server
+        run: |
+          chmod +x build-deb.sh
+          ./build-deb.sh "${{ steps.ver.outputs.version }}" ./mugshot-server ${{ matrix.arch }} ./mugshot-gui
+          # debian13 标识写进文件名，避免与 Ubuntu 产物同名互相覆盖
+          for f in mugshot-server_*_"${{ matrix.arch }}".deb; do
+            mv "$f" "${f%.deb}_debian13.deb"
+          done
+
+      - name: Package artifacts
+        working-directory: server
+        run: |
+          ARCH="${{ matrix.arch }}"
+          cp mugshot-server "../mugshot-server_debian13_${ARCH}"
+          cp mugshot-gui "../mugshot-gui_debian13_${ARCH}"
+          cp mugshot-server_*_"${ARCH}"_debian13.deb ../
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mugshot-server-debian13-${{ matrix.arch }}
+          path: |
+            mugshot-server_*_${{ matrix.arch }}_debian13.deb
+            mugshot-server_debian13_${{ matrix.arch }}
+            mugshot-gui_debian13_${{ matrix.arch }}
+
   plugin:
     runs-on: ubuntu-latest
     steps:
@@ -155,7 +243,7 @@ jobs:
 
   dev-release:
     if: "!startsWith(github.ref, 'refs/tags/v')"
-    needs: [server, plugin]
+    needs: [server, plugin, server-debian13]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
@@ -173,17 +261,21 @@ jobs:
             cp dist/mugshot-server_linux_${arch}_*.tar.gz dist/mugshot-server-dev-linux-${arch}.tar.gz
             cp dist/mugshot-server_linux_${arch} dist/mugshot-server-dev-linux-${arch}
             cp dist/mugshot-gui_linux_${arch} dist/mugshot-gui-dev-linux-${arch}
+            # Debian 13 原生构建（桌面端 GUI + 服务端）
+            cp dist/mugshot-server_*_${arch}_debian13.deb dist/mugshot-server-dev-debian13-${arch}.deb
+            cp dist/mugshot-server_debian13_${arch} dist/mugshot-server-dev-debian13-${arch}
+            cp dist/mugshot-gui_debian13_${arch} dist/mugshot-gui-dev-debian13-${arch}
           done
           cp dist/mugshot-plugin_*.tar.gz dist/mugshot-plugin-dev.tar.gz
           gh release view dev --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease \
               --title "Mugshot 开发构建" \
-              --notes "每次推送 master 自动编译：APK 与服务端 Linux ARM64/x86_64 产物，均为最新提交构建。"
+              --notes "每次推送 master 自动编译：APK、服务端 Ubuntu/Debian 13 的 Linux ARM64/x86_64 产物，均为最新提交构建。"
           gh release upload dev dist/*-dev* --clobber --repo "$GITHUB_REPOSITORY"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, plugin]
+    needs: [server, plugin, server-debian13]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

@@ -4,20 +4,23 @@ Mugshot 由三部分组成：
 
 | 组件 | 位置 | 说明 |
 |------|------|------|
-| mugshot-server | `server/` | Go 服务端，运行在 Ubuntu 22.04/24.04/26.04 服务器（ARM64 与 x86_64 均有预编译包） |
+| mugshot-server | `server/` | Go 服务端，运行在 Ubuntu 22.04/24.04/26.04 或 Debian 13 服务器（ARM64 与 x86_64 均有预编译包） |
 | Mugshot 插件 | `plugins/mugshot/` | TRSS-Yunzai ESM 插件，与 Yunzai 同机部署 |
 | Mugshot App | `android/` | Android 上报端，安装在你的手机上 |
 
 数据流：手机 App --(WebSocket / HTTP)--> mugshot-server <--(WebSocket / HTTP)-- Yunzai 插件。
 
-## 1. 部署 mugshot-server（Ubuntu ARM64 / x86_64）
+## 1. 部署 mugshot-server（Ubuntu / Debian 13，ARM64 / x86_64）
 
 ### 1.1 方式一：.deb 包一键安装（推荐，ARM64 与 x86_64）
 
-从 GitHub Release 下载 `mugshot-server_<版本>_arm64.deb`，然后：
+从 GitHub Release 下载对应架构的 .deb，然后：
 
 ```bash
+# Ubuntu：mugshot-server_<构建哈希>_arm64.deb
 sudo apt install ./mugshot-server_<构建哈希>_arm64.deb
+# Debian 13：文件名带 _debian13 后缀（trixie 原生编译的桌面端 GUI + 服务端）
+sudo apt install ./mugshot-server_<构建哈希>_arm64_debian13.deb
 # 或: sudo dpkg -i mugshot-server_<构建哈希>_arm64.deb
 # 构建哈希 = Release 对应提交的 Git 短哈希，见 Release 页资产名
 ```
@@ -344,7 +347,7 @@ App 启动与每日会检查 GitHub Releases（主源 api.github.com，失败自
 | Workflow | 触发 | 产物 |
 |----------|------|------|
 | build-android | push android/** 或 tag `v*` | 已签名 release APK（包名 `com.Mugshot.huli`） |
-| build-linux | push 或 tag `v*` | ARM64 与 x86_64 各一套：`mugshot-server_<构建哈希>_<arch>.deb`（内含 GUI 面板）、`mugshot-server_linux_<arch>_<构建哈希>.tar.gz`、裸二进制（固定名，供服务端自更新）、`mugshot-gui_linux_<arch>`、`mugshot-plugin_<ver>.tar.gz` |
+| build-linux | push 或 tag `v*` | Ubuntu 与 Debian 13 各一套（ARM64/x86_64）：`mugshot-server_<构建哈希>_<arch>.deb`（内含 GUI 面板，Debian 13 版本名带 `_debian13`）、`mugshot-server_linux_<arch>_<构建哈希>.tar.gz`、裸二进制（固定名，供服务端自更新）、`mugshot-gui_linux_<arch>`、`mugshot-plugin_<ver>.tar.gz` |
 
 服务端软件版本号 = 构建时的 Git 短哈希（`mugshot-server --version`、`/version` 接口可见）；更新检查按发布 tag 比较，与产物名中的哈希互不影响。
 

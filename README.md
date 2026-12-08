@@ -7,7 +7,7 @@
 | 组件 | 目录 | 说明 |
 | --- | --- | --- |
 | Mugshot（Android 上报端） | `android/` | Kotlin 应用，采集前台应用、分屏/小窗可见应用、后台应用、屏幕状态、电量与电池温度、充电、网络类型与最近 24 小时应用使用时长，通过 WebSocket 定时上报，并响应服务端按需上报指令；可选连接 HryFine 蓝牙手表，一并上报步数、心率、血压、血氧与睡眠；内置"运行日志"页，默认只看本次运行，可切换最近 24 小时历史 |
-| mugshot-server（Linux 服务端） | `server/` | Go 编写，Ubuntu ARM64 与 x86_64 均有预编译包，接收多设备上报、维护设备在线状态表、提供 HTTP 查询 API 与 WebSocket 长连接、支持向设备下发 `request_report` 按需上报指令 |
+| mugshot-server（Linux 服务端） | `server/` | Go 编写，Ubuntu / Debian 13 的 ARM64 与 x86_64 均有预编译包，接收多设备上报、维护设备在线状态表、提供 HTTP 查询 API 与 WebSocket 长连接、支持向设备下发 `request_report` 按需上报指令 |
 | Mugshot（TRSS-Yunzai 插件） | `plugins/mugshot/` | ESM 插件，连接服务端，接收 QQ 群指令，渲染状态卡片图片并通过 QQBot 按钮交互 |
 
 ## 架构
@@ -133,7 +133,7 @@ alias: "群主"
 
 ## 快速开始
 
-1. 部署 `mugshot-server`（Ubuntu ARM64 / x86_64，systemd 常驻）：`uname -m` 确认架构后，下载 Release 对应架构的 `.deb` 直接 `sudo apt install ./xxx.deb`，装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart` 完成查看与设置，详见 `docs/DEPLOY.md`
+1. 部署 `mugshot-server`（Ubuntu / Debian 13，ARM64 / x86_64，systemd 常驻）：`uname -m` 确认架构后，下载 Release 对应架构的 `.deb`（Debian 13 选文件名带 `_debian13` 的包）直接 `sudo apt install ./xxx.deb`，装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart` 完成查看与设置，详见 `docs/DEPLOY.md`
 2. 安装插件到 TRSS-Yunzai 的 `plugins/` 目录：`git clone -b main https://github.com/huliaiya/Mugshot.git mugshot`（`main` 分支根目录即插件本体，完整源码在 `master`），配置 `config/mugshot.yaml`（服务端地址与 Token，与 App 共用同一个）
 3. 安装 Mugshot APK（Release 下载，已签名，包名 `com.Mugshot.huli`，可直接安装），同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
 

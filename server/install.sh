@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# mugshot-server 一键安装脚本（Ubuntu 22.04/24.04/26.04，ARM64 或 x86_64）
+# mugshot-server 一键安装脚本（Ubuntu 22.04/24.04/26.04 / Debian 13，ARM64 或 x86_64）
 # 用法: sudo ./install.sh
 #   可选环境变量:
 #     MUGSHOT_LISTEN      监听地址，默认 :8080
