@@ -80,9 +80,11 @@ func main() {
 	mux := http.NewServeMux()
 	api.Register(mux)
 	hub.RegisterRoutes(mux)
+	registerWebUI(mux)
 
 	// 监听器支持运行期换端口：设置页改监听地址后热生效，无需重启进程。
-	rt := newHTTPRuntime(mux)
+	// withCORS 让 Web 面板存为本地文件时也能跨域连远程服务器。
+	rt := newHTTPRuntime(withCORS(mux))
 	if err := rt.Start(cfg.GetListen()); err != nil {
 		log.Fatalf("[http] 监听 %s 失败: %v", cfg.GetListen(), err)
 	}
@@ -98,7 +100,7 @@ func main() {
 	// sd_notify READY (no-op when not running under systemd with NotifyAccess)
 	sdNotify("READY=1")
 
-	log.Printf("[http] 开始监听 %s（设备 WS: /ws/device，插件 WS: /ws/plugin，API: /health /devices /status）", cfg.GetListen())
+	log.Printf("[http] 开始监听 %s（Web 面板: /ui/，设备 WS: /ws/device，插件 WS: /ws/plugin，API: /health /devices /status）", cfg.GetListen())
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
