@@ -80,6 +80,14 @@ object StatusCollector {
         return if (missing.isEmpty()) base else "$base | 缺失：${missing.joinToString("；")}"
     }
 
+    /**
+     * 采集当前设备状态。
+     *
+     * 加 @Synchronized：上报线程（WsClient 采集线程）、首页后台采集协程、WorkManager
+     * 兜底 Worker 会并发调用，而 usageCache/foreground 等缓存字段是普通字段，
+     * 串行化后既避免数据竞争，也避免同一时刻重复做跨进程 UsageStats 查询。
+     */
+    @Synchronized
     fun collect(ctx: Context): Snapshot {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         val screenOn = pm.isInteractive

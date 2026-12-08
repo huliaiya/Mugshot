@@ -65,9 +65,9 @@ class SettingsFragment : Fragment() {
         // 手表自动同步：总开关 + 间隔 + 三项自动测量（保存即时生效）
         setupWatchAutoSync(view)
 
-        // 周期范围 30~1830 秒，步进 30
-        sbInterval.max = 60
-        sbInterval.progress = (Prefs.reportIntervalSec - 30) / 30
+        // 周期范围 30~3600 秒（与 Prefs.reportIntervalSec 的合法区间一致），步进 30
+        sbInterval.max = (3600 - 30) / 30
+        sbInterval.progress = ((Prefs.reportIntervalSec - 30) / 30).coerceIn(0, sbInterval.max)
         tvInterval.text = getString(R.string.interval_value, Prefs.reportIntervalSec)
         sbInterval.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {

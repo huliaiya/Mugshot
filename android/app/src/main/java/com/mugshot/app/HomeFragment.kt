@@ -15,11 +15,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -123,11 +126,19 @@ class HomeFragment : Fragment(), WsClient.Listener {
         view.findViewById<Button>(R.id.btn_battery).setOnClickListener { VendorHelper.requestIgnoreBatteryOptimizations(requireActivity()) }
         view.findViewById<Button>(R.id.btn_autostart).setOnClickListener { VendorHelper.openAutostartSettings(requireActivity()) }
 
-        // 设备信息 2 秒轮询刷新（仅前台期间）
-        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
-            while (isActive) {
-                refreshDeviceInfo()
-                delay(5000)
+        // 设备信息 5 秒轮询刷新：采集放到后台线程，主线程只负责渲染，
+        // 避免 UsageStats 跨进程查询阻塞 UI（滚动/点击卡顿的主要来源）。
+        // repeatOnLifecycle(RESUMED)：页面不可见（切后台/切页）时自动停止轮询，省电。
+        val appCtx = requireContext().applicationContext
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    val s = withContext(Dispatchers.Default) {
+                        runCatching { StatusCollector.collect(appCtx) }.getOrNull()
+                    }
+                    if (s != null && view != null) renderDeviceInfo(appCtx, s)
+                    delay(5000)
+                }
             }
         }
     }
@@ -189,9 +200,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
 
     // ---- 设备信息卡 ----
 
-    private fun refreshDeviceInfo() {
-        val ctx = requireContext().applicationContext
-        val s = StatusCollector.collect(ctx)
+    private fun renderDeviceInfo(ctx: android.content.Context, s: StatusCollector.Snapshot) {
         setRow(R.id.row_battery, R.string.label_battery, batteryText(s.batteryLevel, s.batteryStatus, s.chargingSource))
         setRow(
             R.id.row_temperature,

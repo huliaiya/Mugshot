@@ -22,6 +22,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(R.layout.activity_main)
+        // 毛玻璃：API 31+ 对背景层做实时模糊
+        GlassUi.applyBackdropBlur(findViewById(R.id.backdrop))
         val nav = findViewById<BottomNavigationView>(R.id.bottom_nav)
 
         nav.setOnItemSelectedListener { item ->

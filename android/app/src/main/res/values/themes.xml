@@ -4,6 +4,7 @@
         <item name="colorPrimary">@color/accent</item>
         <item name="colorOnPrimary">@color/white</item>
         <item name="android:windowBackground">@color/bg</item>
-        <item name="android:statusBarColor">@color/bg</item>
+        <item name="android:statusBarColor">@color/glass_bg_top</item>
+        <item name="android:windowLightStatusBar">@bool/light_status_bar</item>
     </style>
 </resources>

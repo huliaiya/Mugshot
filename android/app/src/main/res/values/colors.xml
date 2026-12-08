@@ -14,4 +14,13 @@
     <color name="accent">#3B6FD4</color>
     <color name="nav_active">#3B6FD4</color>
     <color name="nav_inactive">#8A93A5</color>
+
+    <!-- 毛玻璃外观：背景渐变 / 彩色光斑 / 半透明卡片 -->
+    <color name="glass_bg_top">#EEF3FA</color>
+    <color name="glass_bg_bottom">#DDE6F3</color>
+    <color name="glass_blob_a">#6689B8F5</color>
+    <color name="glass_blob_b">#55C7B8F0</color>
+    <color name="glass_fill">#BFFFFFFF</color>
+    <color name="glass_stroke">#80FFFFFF</color>
+    <color name="glass_nav">#D9FFFFFF</color>
 </resources>

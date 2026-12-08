@@ -42,6 +42,13 @@ class WsClient(
         // 相比 25s 可少唤醒约 60% 的射频，息屏状态省电更明显。
         private const val HEARTBEAT_MS = 60_000L
         private const val REQUEST_DEDUP_MS = 2_000L
+
+        // 采集 / 组包 / 发送专用单线程：UsageStats 跨进程查询、包名解析、Shizuku dumpsys
+        // 都是重活，必须在后台串行执行，绝不能占用主线程（卡顿/ANR 的根因）。
+        // 所有 WsClient 实例共用一条线程，既天然串行化采集，也避免探活客户端反复建线程。
+        private val REPORTER = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "mugshot-report").apply { isDaemon = true }
+        }
     }
 
     private val client = OkHttpClient.Builder()
@@ -51,17 +58,27 @@ class WsClient(
         .build()
 
     private val main = Handler(Looper.getMainLooper())
+
+    @Volatile
     private var ws: WebSocket? = null
+
+    @Volatile
     private var state = STATE_OFFLINE
     private var backoffIdx = 0
+
+    @Volatile
     private var closed = false
 
+    @Volatile
     private var heartbeatTask: Runnable? = null
-    private var reportTask: Runnable? = null
+
+    @Volatile
+    private var reportFuture: java.util.concurrent.ScheduledFuture<*>? = null
     private var lastRequestTs = 0L
+    private var lastSnapshot: StatusCollector.Snapshot? = null
     private var sessionStartTs = 0L   // 本次连接建立时间（心跳行计算在线时长）
     private var heartbeatSeq = 0      // 应用层心跳序号
-    private var reportSeq = 0         // 本次连接的上报序号
+    private var reportSeq = 0         // 本次连接的上报序号（仅采集线程读写）
 
     // 网络状态监听：网络恢复/切换时立即重连，不必等指数退避计时
     private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -206,18 +223,25 @@ class WsClient(
     private fun handleRequestReport(webSocket: WebSocket, msg: JSONObject) {
         val requestId = msg.optString("request_id")
         if (requestId.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val dedup = now - lastRequestTs < REQUEST_DEDUP_MS
-        lastRequestTs = now
-        if (dedup) {
-            LogStore.log("ws", "2 秒内重复采集请求，复用本次采集结果（省电）")
+        // onMessage 跑在 OkHttp 网络线程：采集交给专用线程，避免长时间占用网络回调
+        REPORTER.execute {
+            if (closed || webSocket !== ws) return@execute
+            val now = System.currentTimeMillis()
+            val cached = lastSnapshot
+            // 2 秒内的重复请求视为同一场景：直接复用上次快照，避免重复跨进程采集
+            if (now - lastRequestTs < REQUEST_DEDUP_MS && cached != null) {
+                LogStore.log("ws", "2 秒内重复采集请求，复用上次采集结果（省电）")
+                sendReport(webSocket, requestId, cached)
+                return@execute
+            }
+            lastRequestTs = now
+            if (!StatusCollector.hasUsageAccess(context)) {
+                LogStore.log("ws", "提示：未授予「使用情况访问权限」，前台应用字段将为空；可到 设置→使用情况访问 授权")
+            }
+            val snapshot = StatusCollector.collect(context)
+            lastSnapshot = snapshot
+            sendReport(webSocket, requestId, snapshot)
         }
-        if (!StatusCollector.hasUsageAccess(context)) {
-            LogStore.log("ws", "提示：未授予「使用情况访问权限」，前台应用字段将为空；可到 设置→使用情况访问 授权")
-        }
-        // 复用采集或重新采集：2 秒内视为同一次场景，避免频繁唤醒设备
-        val snapshot = StatusCollector.collect(context)
-        sendReport(webSocket, requestId, snapshot)
     }
 
     /**
@@ -230,8 +254,13 @@ class WsClient(
             LogStore.log("ws", "$reason：服务端未连接，跳过即时上报（下次定时上报会带上最新数据）")
             return
         }
-        val s = StatusCollector.collect(context)
-        sendReport(socket, null, s, reason)
+        // 调用方可能是主线程（手表回调），采集转后台线程执行
+        REPORTER.execute {
+            if (closed || socket !== ws) return@execute
+            val s = StatusCollector.collect(context)
+            lastSnapshot = s
+            sendReport(socket, null, s, reason)
+        }
     }
 
     private fun sendReport(
@@ -249,8 +278,11 @@ class WsClient(
             put("payload", payload)
         }
         val body = report.toString()
-        webSocket.send(body)
-        Prefs.lastReportTs = System.currentTimeMillis()
+        // send() 返回 false 表示连接已关闭/发送队列满，报文实际没进发送队列：
+        // 此时不能更新 lastReportTs，否则 WorkManager 的「10 分钟内新鲜就跳过」
+        // 会把兜底上报也跳过，最坏约 25 分钟没有任何数据。
+        val sent = webSocket.send(body)
+        if (sent) Prefs.lastReportTs = System.currentTimeMillis()
         reportSeq++
         val collectMs = System.currentTimeMillis() - t0
         val kind = when {
@@ -258,16 +290,21 @@ class WsClient(
             !immediateReason.isNullOrEmpty() -> "即时上报($immediateReason)"
             else -> "定时上报"
         }
-        LogStore.log(
-            "ws", "$kind #$reportSeq ${body.length}B 采集+发送 ${collectMs}ms：" +
-                StatusCollector.describe(context, s)
-        )
+        if (sent) {
+            LogStore.log(
+                "ws", "$kind #$reportSeq ${body.length}B 采集+发送 ${collectMs}ms：" +
+                    StatusCollector.describe(context, s)
+            )
+        } else {
+            LogStore.log("ws", "$kind #$reportSeq 发送失败（连接已关闭或队列已满），交由 HTTP 兜底重试")
+        }
     }
 
     private fun startTimers(webSocket: WebSocket) {
         cancelTimers()
         heartbeatTask = object : Runnable {
             override fun run() {
+                if (closed || webSocket !== ws) return
                 heartbeatSeq++
                 webSocket.send(JSONObject().put("type", "heartbeat").toString())
                 // 每 4 次心跳记一行（约 3 分钟）：证明链路存活又不至于刷屏
@@ -280,15 +317,28 @@ class WsClient(
         }
         main.postDelayed(heartbeatTask!!, HEARTBEAT_MS)
 
-        reportTask = object : Runnable {
-            override fun run() {
-                val s = StatusCollector.collect(context)
-                sendReport(webSocket, null, s)
-                main.postDelayed(this, nextReportDelay(s))
-            }
-        }
-        main.postDelayed(reportTask!!, 1_000L) // register_ok 后尽快发一次首报
+        // 首报与后续定时上报都投递到采集线程执行（collect 是重活）
+        scheduleReport(webSocket, 1_000L) // register_ok 后尽快发一次首报
         LogStore.log("ws", "定时器已启动：心跳每 ${HEARTBEAT_MS / 1000}s，首报 1s 后")
+    }
+
+    private fun scheduleReport(webSocket: WebSocket, delayMs: Long) {
+        if (closed) return
+        reportFuture = REPORTER.schedule({ runReport(webSocket) }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun runReport(webSocket: WebSocket) {
+        if (closed || webSocket !== ws) return
+        val s = StatusCollector.collect(context)
+        lastSnapshot = s
+        sendReport(webSocket, null, s)
+        // 若期间已断线/被显式停止，就不要再排下一轮
+        if (closed || webSocket !== ws) return
+        reportFuture = REPORTER.schedule(
+            { runReport(webSocket) },
+            nextReportDelay(s),
+            TimeUnit.MILLISECONDS,
+        )
     }
 
     /**
@@ -304,9 +354,9 @@ class WsClient(
 
     private fun cancelTimers() {
         heartbeatTask?.let { main.removeCallbacks(it) }
-        reportTask?.let { main.removeCallbacks(it) }
         heartbeatTask = null
-        reportTask = null
+        reportFuture?.cancel(false)
+        reportFuture = null
     }
 
     /**
