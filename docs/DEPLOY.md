@@ -66,7 +66,35 @@ sudo ./install.sh
 
 脚本会：创建 `mugshot` 系统用户、安装到 `/opt/mugshot`、生成 `config.json`（含自动生成的 token，App 与插件共用同一个）、安装 `mugshot-ctl` 到 `/usr/local/bin`、注册并启动 systemd 服务。
 
-### 1.3 方式三：手动部署
+### 1.3 方式三：Docker / NAS（amd64 / arm64 / armv7）
+
+每次推送 master 都会自动构建并推送多架构镜像，无需本地编译：
+
+| 平台 | 适用设备 |
+| --- | --- |
+| `linux/amd64` | x86_64 服务器、群晖/威联通等 x86 NAS |
+| `linux/arm64` | ARM64 服务器、树莓派 4/5、ARM64 NAS |
+| `linux/arm/v7` | 32 位 ARM NAS（如群晖 DS218play） |
+
+```bash
+# 直接运行，配置与数据都落在当前目录的 data/
+docker run -d --name mugshot-server --restart unless-stopped \
+  -p 8080:8080 -v "$PWD/data:/data" \
+  ghcr.io/huliaiya/mugshot:dev
+```
+
+或用仓库内的 compose 文件（群晖 Container Manager：项目 → 新增 → 选择 `server/docker-compose.yml`）：
+
+```bash
+cd server && docker compose up -d
+```
+
+- 首次启动自动生成 `config.json` 与随机 Token：`docker exec mugshot-server cat /data/config.json`
+- 验证：`curl http://127.0.0.1:8080/health`
+- 升级：`docker compose pull && docker compose up -d`，`./data` 中的配置与历史数据保留；容器内不要用 `--update`，更新镜像即更新服务端
+- 镜像标签：`dev` 跟随 master 最新构建；打 `v*` tag 时另推 `latest`、`<版本>`、`<主>.<次>`
+
+### 1.4 方式四：手动部署
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin mugshot
@@ -348,6 +376,7 @@ App 启动与每日会检查 GitHub Releases（主源 api.github.com，失败自
 |----------|------|------|
 | build-android | push android/** 或 tag `v*` | 已签名 release APK（包名 `com.Mugshot.huli`） |
 | build-linux | push 或 tag `v*` | Ubuntu 与 Debian 13 各一套（ARM64/x86_64）：`mugshot-server_<构建哈希>_<arch>.deb`（内含 GUI 面板，Debian 13 版本名带 `_debian13`）、`mugshot-server_linux_<arch>_<构建哈希>.tar.gz`、裸二进制（固定名，供服务端自更新）、`mugshot-gui_linux_<arch>`、`mugshot-plugin_<ver>.tar.gz` |
+| docker | push 或 tag `v*` | 多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7，每次构建都推）；tag 构建另推 `latest`、版本号与主次版本号 |
 
 服务端软件版本号 = 构建时的 Git 短哈希（`mugshot-server --version`、`/version` 接口可见）；更新检查按发布 tag 比较，与产物名中的哈希互不影响。
 

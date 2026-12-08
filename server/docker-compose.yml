@@ -1,0 +1,14 @@
+# Mugshot 服务端：多架构镜像，amd64 / arm64 / armv7（群晖、威联通等 NAS 通用）
+# 群晖 Container Manager：项目 → 新增 → 选择本文件；普通主机：docker compose up -d
+services:
+  mugshot-server:
+    image: ghcr.io/huliaiya/mugshot:dev
+    container_name: mugshot-server
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      # config.json 与 data/ 都在这里，升级镜像不丢配置与历史数据
+      - ./data:/data

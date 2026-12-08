@@ -1,0 +1,5 @@
+mugshot-server
+mugshot-gui
+*.deb
+*.tar.gz
+*.apk
