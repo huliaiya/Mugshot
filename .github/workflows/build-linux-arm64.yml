@@ -126,6 +126,10 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container: debian:trixie
+    # 容器任务的默认 shell 是 sh(dash)，这里强制 bash，才能用 ${VAR::8}、[[ ]] 等语法
+    defaults:
+      run:
+        shell: bash
     steps:
       # 容器任务在 checkout 前需要自备 git；同时装好 Fyne(GUI) 的 cgo/OpenGL/X11/Wayland 依赖
       - name: Install Debian 13 build toolchain
@@ -261,6 +265,8 @@ jobs:
             cp dist/mugshot-server_linux_${arch}_*.tar.gz dist/mugshot-server-dev-linux-${arch}.tar.gz
             cp dist/mugshot-server_linux_${arch} dist/mugshot-server-dev-linux-${arch}
             cp dist/mugshot-gui_linux_${arch} dist/mugshot-gui-dev-linux-${arch}
+            # Ubuntu 版 .deb 也要进 dev 发版（此前只发了 tar.gz 和裸二进制）
+            cp dist/mugshot-server_*_${arch}.deb dist/mugshot-server-dev-linux-${arch}.deb
             # Debian 13 原生构建（桌面端 GUI + 服务端）
             cp dist/mugshot-server_*_${arch}_debian13.deb dist/mugshot-server-dev-debian13-${arch}.deb
             cp dist/mugshot-server_debian13_${arch} dist/mugshot-server-dev-debian13-${arch}
