@@ -645,6 +645,12 @@ func (a *API) handleHTTPReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deviceID, deviceName, _ := normalizeDevice(msg.DeviceID, msg.DeviceName, "")
+	// HTTP 兜底通道同样受每设备上报频率限制，避免绕过 WS 的 allowReport 刷数据/写盘
+	if !a.hub.allowReport(deviceID) {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "error": "rate limited"})
+		return
+	}
 	rep := &Report{Timestamp: msg.Timestamp, RequestID: msg.RequestID, Payload: *msg.Payload}
 	if rep.Timestamp <= 0 || rep.Timestamp > nowMs()+60_000 {
 		rep.Timestamp = nowMs()

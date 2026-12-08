@@ -178,6 +178,8 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn := &DeviceConn{wsConn: wsConn{ws: ws, send: make(chan []byte, sendChanSize)}, hub: h}
+	// 限制单条消息大小，避免恶意客户端用超大帧耗尽内存（与 HTTP 上报上限一致）
+	ws.SetReadLimit(maxMsgSize)
 
 	// The first message must be a valid register within 10s.
 	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
@@ -374,6 +376,7 @@ func (h *Hub) handlePluginWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn := &PluginConn{wsConn: wsConn{ws: ws, send: make(chan []byte, sendChanSize)}, hub: h}
+	ws.SetReadLimit(maxMsgSize)
 
 	h.mu.Lock()
 	h.pluginConns[conn] = struct{}{}

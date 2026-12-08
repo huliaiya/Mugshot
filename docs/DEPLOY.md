@@ -90,6 +90,7 @@ cd server && docker compose up -d
 ```
 
 - 首次启动自动生成 `config.json` 与随机 Token：`docker exec mugshot-server cat /data/config.json`
+- 注意：Docker 网桥下 GUI/插件的 `/local/config` 自动同步不可用（来源是网关 IP 而非回环），请手动复制上面的 Token 填写
 - 验证：`curl http://127.0.0.1:8080/health`
 - 升级：`docker compose pull && docker compose up -d`，`./data` 中的配置与历史数据保留；容器内不要用 `--update`，更新镜像即更新服务端
 - 镜像标签：`dev` 跟随 master 最新构建；打 `v*` tag 时另推 `latest`、`<版本>`、`<主>.<次>`
