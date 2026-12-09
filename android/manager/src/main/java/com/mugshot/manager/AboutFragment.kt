@@ -68,8 +68,12 @@ class AboutFragment : Fragment() {
             startActivity(intent)
             requireActivity().finish()
         }
-        refresh()
         return v
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        refresh()
     }
 
     private fun formatUptime(sec: Long): String {

@@ -42,13 +42,13 @@ func TestRemoteIPXFFOnlyWhenLoopback(t *testing.T) {
 
 func TestIsLoopbackHost(t *testing.T) {
 	cases := map[string]bool{
-		"127.0.0.1": true,
-		"::1":       true,
-		"127.5.6.7": true,
-		"0.0.0.0":   false,
+		"127.0.0.1":   true,
+		"::1":         true,
+		"127.5.6.7":   true,
+		"0.0.0.0":     false,
 		"203.0.113.7": false,
 		"":            false,
-		"notanip":   false,
+		"notanip":     false,
 	}
 	for host, want := range cases {
 		if got := isLoopbackHost(host); got != want {

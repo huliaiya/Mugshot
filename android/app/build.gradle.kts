@@ -14,13 +14,12 @@ android {
         // versionCode 每次发版都要递增：与已安装版本相同时系统会拒绝覆盖安装
         versionCode = 51
 
-        // 展示版本号固定为发版语义版本（v1.1.1 起与 tag 对齐），构建哈希放 BuildConfig.GIT_HASH
+        // 展示版本号与发布 tag 对齐；dev 构建沿用最近一次发布的版本号
         val gitHash = (project.findProperty("gitHash") as String?)?.takeIf { it.isNotBlank() } ?: "dev"
-        versionName = "1.2.20"
-        buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
-
         // 更新检查用的发布版本号（tag 构建传 -PgitTag=<x.y.z>，非 tag 构建为 0.0.0）
         val gitTag = (project.findProperty("gitTag") as String?)?.takeIf { it.isNotBlank() } ?: "0.0.0"
+        versionName = if (gitTag != "0.0.0") gitTag else "1.2.22"
+        buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
         buildConfigField("String", "GIT_TAG", "\"$gitTag\"")
     }
 

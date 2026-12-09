@@ -135,7 +135,9 @@ alias: "群主"
 
 1. 部署 `mugshot-server`（Ubuntu / Debian 13 / Windows 10+ / Docker，ARM64、x86_64 与 NAS 常见 armv7 均支持）：`.deb` 直接 `sudo apt install ./xxx.deb`（Debian 13 选文件名带 `_debian13` 的包），装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart`；Windows 解压 zip 后双击 `start-server.bat`；Docker/NAS 用多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7）或 `server/docker-compose.yml` 一键起；装好后浏览器打开 `http://<服务器地址>:8080/ui/` 即可用毛玻璃 Web 面板（Mugshot UI）远程查看设备、修改配置，详见 `docs/DEPLOY.md`
 2. 安装插件到 TRSS-Yunzai 的 `plugins/` 目录：`git clone -b main https://github.com/huliaiya/Mugshot.git mugshot`（`main` 分支根目录即插件本体，完整源码在 `master`），配置 `config/mugshot.yaml`（服务端地址与 Token，与 App 共用同一个）
-3. 安装 Mugshot APK（Release 下载，已签名，包名 `com.Mugshot.huli`，可直接安装），同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
+3. 安装 Android APK（Release 下载，均已签名，两个包可同时安装）：
+   - **上报端** `Mugshot-<版本>-release.apk`（包名 `com.Mugshot.huli`）：装在要上报的手机上，同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
+   - **管理端** `Mugshot-Manager-<版本>-release.apk`（包名 `com.Mugshot.manager`）：装在任意手机上，填服务端地址与 Token 即可远程查看设备、修改配置（原生界面，毛玻璃风格）
 
 详细部署与三端联调配置见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
@@ -143,7 +145,7 @@ alias: "群主"
 
 | 产物 | 方式 |
 | --- | --- |
-| Android APK | GitHub Actions `build-android.yml`，或本地 `cd android && ./gradlew assembleRelease` |
+| Android APK（上报端 + 管理端） | GitHub Actions `build-android.yml`，或本地 `cd android && ./gradlew assembleRelease` |
 | mugshot-server Linux | GitHub Actions `build-linux`（ARM64 与 x86_64 矩阵构建），每种架构产出 `.deb`（`apt install` 即装）、`.tar.gz`、裸二进制与 GUI；本地 `cd server && CGO_ENABLED=0 go build` |
 | 插件 | 纯源码，无构建步骤；Release 附带 `mugshot-plugin_<版本>.tar.gz`，插件内容同时自动同步到 `main` 分支（可直接 `git clone -b main` 安装） |
 

@@ -46,8 +46,12 @@ class DevicesFragment : Fragment() {
         adapter = DeviceAdapter { showActions(it) }
         recycler.adapter = adapter
         swipe.setOnRefreshListener { load(showSpinner = true) }
-        load(showSpinner = true)
         return v
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        load(showSpinner = true)
     }
 
     override fun onResume() {

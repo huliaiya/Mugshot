@@ -10,6 +10,7 @@ server/data/
 android/.gradle/
 android/build/
 android/app/build/
+android/manager/build/
 android/local.properties
 android/.idea/
 *.keystore

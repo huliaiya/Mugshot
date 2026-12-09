@@ -45,8 +45,12 @@ class ConfigFragment : Fragment() {
 
         v.findViewById<Button>(R.id.cfg_save).setOnClickListener { save() }
         v.findViewById<Button>(R.id.cfg_regen).setOnClickListener { regenToken() }
-        load()
         return v
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        load()
     }
 
     private fun load() {
