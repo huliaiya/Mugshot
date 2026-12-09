@@ -220,6 +220,11 @@ type ui struct {
 	logModeBtn *widget.Button
 	tabs       *container.AppTabs
 
+	// 本机服务端缺失时的一键安装入口
+	installBox  *fyne.Container
+	installHint *widget.Label
+	installBtn  *widget.Button
+
 	// 设置页控件
 	setListen    *widget.Entry
 	setToken     *widget.Entry
@@ -800,9 +805,18 @@ func (u *ui) build() fyne.CanvasObject {
 
 	u.trayHint = widget.NewLabel("")
 	u.trayHint.Wrapping = fyne.TextWrapWord
+
+	// 本机服务端未安装时的一键安装入口：只下载了 GUI 的用户不必再手动找 deb
+	u.installHint = widget.NewLabel("检测到本机没有运行中的 mugshot-server：当前只装了管理界面，需要一并安装后台服务。")
+	u.installHint.Wrapping = fyne.TextWrapWord
+	u.installBtn = widget.NewButton("一键安装本机服务端", func() { u.installServer() })
+	u.installBox = container.NewVBox(u.installHint, u.installBtn)
+	u.installBox.Hide()
+
 	statusCard := widget.NewCard("服务状态", "", container.NewVBox(
 		container.NewVBox(u.statusDot, u.statusLn),
 		container.NewHBox(svcBtn("重启服务", "restart"), svcBtn("停止服务", "stop"), svcBtn("启动服务", "start")),
+		u.installBox,
 		u.trayHint,
 	))
 
@@ -1059,6 +1073,8 @@ func (u *ui) refreshHealth() {
 		fyne.Do(func() {
 			u.setDot(false)
 			u.statusLn.SetText(tx)
+			// 只有连本机才可能是"没装服务端"，远程地址连不上不该引导安装
+			u.showInstallOffer(u.localServerAbsent())
 		})
 		return
 	}
@@ -1089,6 +1105,7 @@ func (u *ui) refreshHealth() {
 	fyne.Do(func() {
 		u.setDot(true)
 		u.statusLn.SetText(tx)
+		u.showInstallOffer(false)
 	})
 	if regained {
 		go u.refreshDevices()

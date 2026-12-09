@@ -1,0 +1,235 @@
+package main
+
+// 本机服务端缺失时的兜底安装：很多用户只下载了带 gui 标识的单个文件，
+// 它只是管理界面，没有后台服务就会一直 connection refused。
+// 这里让 GUI 自己把官方 .deb 下载下来并用 apt 安装，装完 postinst 会建用户、
+// 生成配置并启动 systemd 服务，界面随后自动恢复连接。
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"fyne.io/fyne/v2"
+)
+
+const defaultGithubRepo = "huliaiya/Mugshot"
+
+type ghAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
+}
+
+type ghRelease struct {
+	Tag    string    `json:"tag_name"`
+	Assets []ghAsset `json:"assets"`
+}
+
+// distroIsDebian13 判断本机是否为 Debian 13（trixie），决定下载带 debian13 标识的包。
+func distroIsDebian13() bool {
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil {
+		return false
+	}
+	text := strings.ToLower(string(data))
+	if !strings.Contains(text, "id=debian") && !strings.Contains(text, "id=\"debian\"") {
+		return false
+	}
+	return strings.Contains(text, "trixie") || strings.Contains(text, "version_id=\"13\"") ||
+		strings.Contains(text, "version_id=13")
+}
+
+func debArch() string {
+	if runtime.GOARCH == "amd64" {
+		return "amd64"
+	}
+	return "arm64"
+}
+
+// pickServerDeb 从 Release 资产里挑出匹配当前架构与系统的服务端 deb。
+func pickServerDeb(assets []ghAsset, arch string, wantDebian13 bool) (ghAsset, bool) {
+	for _, a := range assets {
+		n := a.Name
+		if !strings.HasPrefix(n, "mugshot-server_") || !strings.HasSuffix(n, ".deb") {
+			continue
+		}
+		if !strings.Contains(n, "_"+arch+".") && !strings.Contains(n, "_"+arch+"_") {
+			continue
+		}
+		if strings.Contains(n, "debian13") != wantDebian13 {
+			continue
+		}
+		return a, true
+	}
+	return ghAsset{}, false
+}
+
+func latestReleaseAssets(repo string) (*ghRelease, error) {
+	if repo == "" {
+		repo = defaultGithubRepo
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "mugshot-gui")
+	hc := &http.Client{Timeout: 20 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API 返回 %s", resp.Status)
+	}
+	var rel ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+func downloadDeb(url, dest string) error {
+	hc := &http.Client{Timeout: 10 * time.Minute}
+	resp, err := hc.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载返回 %s", resp.Status)
+	}
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 256<<20)); err != nil {
+		return err
+	}
+	// deb 是 ar 归档，校验魔数避免把 404 页面当成安装包
+	head := make([]byte, 8)
+	if _, err := f.ReadAt(head, 0); err != nil {
+		return err
+	}
+	if string(head) != "!<arch>\n" {
+		return errors.New("下载内容不是有效的 .deb 安装包")
+	}
+	return nil
+}
+
+// installDeb 用 apt 安装本地 deb（自动补齐依赖）；非 root 时走 pkexec 提权。
+func installDeb(path string) (string, error) {
+	args := []string{"apt-get", "install", "-y", path}
+	if os.Geteuid() != 0 {
+		args = append([]string{"pkexec"}, args...)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		return text, fmt.Errorf("安装失败：%s", lastLines(text, 6))
+	}
+	return text, nil
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// setInstallState 更新"一键安装"区域的提示与按钮可用状态（只能在界面线程调用）。
+func (u *ui) setInstallState(hint string, enabled bool) {
+	if u.installHint == nil || u.installBtn == nil {
+		return
+	}
+	u.installHint.SetText(hint)
+	if enabled {
+		u.installBtn.Enable()
+	} else {
+		u.installBtn.Disable()
+	}
+}
+
+// installServer 下载并安装本机服务端 deb，安装完成后由轮询自动恢复连接。
+func (u *ui) installServer() {
+	u.setInstallState("正在查询最新版本……", false)
+	go func() {
+		report := func(hint string, enabled bool) {
+			fyne.Do(func() { u.setInstallState(hint, enabled) })
+		}
+		rel, err := latestReleaseAssets(defaultGithubRepo)
+		if err != nil {
+			report("获取版本信息失败："+err.Error()+"。可手动安装：sudo apt install ./mugshot-server_*_"+debArch()+".deb", true)
+			return
+		}
+		want13 := distroIsDebian13()
+		asset, ok := pickServerDeb(rel.Assets, debArch(), want13)
+		if !ok {
+			report(fmt.Sprintf("发布版 %s 里没有匹配本机（%s）的安装包，请到 GitHub Release 手动下载安装", rel.Tag, debArch()), true)
+			return
+		}
+		dest := filepath.Join(os.TempDir(), "mugshot-server-install.deb")
+		report("正在下载 "+asset.Name+"……", false)
+		if err := downloadDeb(asset.URL, dest); err != nil {
+			report("下载失败："+err.Error(), true)
+			return
+		}
+		defer os.Remove(dest)
+		report("正在安装（可能弹出授权窗口，请确认）……", false)
+		if _, err := installDeb(dest); err != nil {
+			report(err.Error(), true)
+			return
+		}
+		report("服务端已安装并启动，正在连接……", false)
+		u.online.Store(false)
+		// 装完服务由 postinst 拉起，轮询会自动恢复；这里再主动试一次加速反馈
+		for i := 0; i < 15; i++ {
+			time.Sleep(2 * time.Second)
+			u.refreshHealth()
+			if u.online.Load() {
+				report("服务端已就绪", true)
+				return
+			}
+		}
+		report("已安装，但服务仍未响应，请点\"启动服务\"或查看运行日志", true)
+	}()
+}
+
+// showInstallOffer 在本机服务端不可达时给出安装入口；非本机地址直接隐藏。
+func (u *ui) showInstallOffer(show bool) {
+	if u.installBox == nil {
+		return
+	}
+	if show {
+		u.installBox.Show()
+	} else {
+		u.installBox.Hide()
+	}
+}
+
+// localServerAbsent 判断当前配置的服务端地址是否指向本机。
+func (u *ui) localServerAbsent() bool {
+	host := ""
+	if pu, err := url.Parse(u.serverURL()); err == nil {
+		host = pu.Hostname()
+	}
+	return isLocalHost(host)
+}
