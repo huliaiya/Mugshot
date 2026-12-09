@@ -245,16 +245,20 @@ func (u *ui) installServer() {
 }
 
 // showInstallOffer 在本机服务端不可达时给出引导：没装就提供一键安装，
-// 已装但没运行就只提示点"启动服务"。安装进行中不覆盖当前提示，
-// 且只在状态变化时才改写文案，避免把安装失败的原因冲掉。
+// 已装但没运行就只提示点"启动服务"，服务在跑但端口不通则提供"查找实际端口"。
+// 安装进行中不覆盖当前提示，且只在状态变化时才改写文案，避免把失败原因冲掉。
 func (u *ui) showInstallOffer(show bool) {
 	if u.installBox == nil || u.installBusy.Load() {
 		return
 	}
 	state := ""
 	if show {
-		state = "install"
-		if serverInstalled() {
+		switch {
+		case !serverInstalled():
+			state = "install"
+		case serviceState() == "active":
+			state = "unreachable"
+		default:
 			state = "installed"
 		}
 	}
@@ -265,14 +269,21 @@ func (u *ui) showInstallOffer(show bool) {
 	switch state {
 	case "":
 		u.installBox.Hide()
+	case "unreachable":
+		u.installBox.Show()
+		u.installHint.SetText("服务正在运行，但当前地址连不上：多半是端口对不上。可点下方按钮自动找出它实际监听的端口。")
+		u.installBtn.Hide()
+		u.findBtn.Show()
 	case "installed":
 		u.installBox.Show()
 		u.installHint.SetText("本机服务端已安装但未在运行：请点\"启动服务\"；若启动失败，可到\"运行日志\"页查看原因。")
 		u.installBtn.Hide()
+		u.findBtn.Hide()
 	default:
 		u.installBox.Show()
 		u.installHint.SetText(defaultInstallHint)
 		u.installBtn.Show()
+		u.findBtn.Hide()
 	}
 }
 

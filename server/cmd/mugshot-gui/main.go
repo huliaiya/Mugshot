@@ -232,8 +232,14 @@ type ui struct {
 	installBox   *fyne.Container
 	installHint  *widget.Label
 	installBtn   *widget.Button
+	findBtn      *widget.Button
 	installBusy  atomic.Bool
 	installOffer string
+
+	// 连不上时自动找回服务端实际监听端口（带冷却，避免频繁扫描）
+	recoverBusy atomic.Bool
+	recoverMu   sync.Mutex
+	lastRecover time.Time
 
 	// 窗口控制条（部分桌面环境标题栏只有关闭按钮）
 	winHint *widget.Label
@@ -737,10 +743,6 @@ func (u *ui) saveSettings() {
 			if tok != cli.token() {
 				u.updateToken(tok)
 			}
-			// 端口改了以后接入信息页的地址自动跟着变
-			if resp.ListenChanged && resp.Listen != "" {
-				u.syncServerURL(resp.Listen)
-			}
 			txt := resp.Note
 			if txt == "" {
 				txt = "已保存并即时生效"
@@ -748,15 +750,49 @@ func (u *ui) saveSettings() {
 			if resp.RestartRequired {
 				txt += "，请到概览页点击\"重启服务\""
 			}
+			// 端口改了以后接入信息页的地址自动跟着变，并实测新端口是否真的在监听
+			if resp.ListenChanged && resp.Listen != "" {
+				old := u.serverURL()
+				u.syncServerURL(resp.Listen)
+				newURL := u.serverURL()
+				u.setResult.SetText(txt + "，正在确认新端口……")
+				go u.verifyPortSwitch(old, newURL)
+				return
+			}
 			u.setResult.SetText(txt)
 		})
 	}()
 }
 
+// verifyPortSwitch 换端口后实测新地址：服务端没在新端口响应时把连接地址改回原值，
+// 否则界面会一直卡在 connection refused，且没有任何线索。
+func (u *ui) verifyPortSwitch(oldURL, newURL string) {
+	if newURL == "" || newURL == oldURL {
+		return
+	}
+	for i := 0; i < 5; i++ {
+		time.Sleep(time.Second)
+		if probeServer(newURL) {
+			fyne.Do(func() {
+				u.setResult.SetText("监听端口已切换到 " + newURL + "，连接正常")
+			})
+			return
+		}
+	}
+	fyne.Do(func() {
+		u.setServerURL(oldURL)
+		u.setResult.SetText(fmt.Sprintf("服务端没有在 %s 上响应（可能重启后端口被占用或配置未写入），已把连接地址改回 %s；可到\"运行日志\"页查看原因。", newURL, oldURL))
+	})
+}
+
 // syncServerURL 端口热切换后同步"接入信息"页里的服务端地址。
 // 只换端口，主机名保持用户填写的那个（例如 127.0.0.1 或局域网 IP）。
 func (u *ui) syncServerURL(listen string) {
-	newURL := replaceURLPort(u.serverURL(), listen)
+	u.setServerURL(replaceURLPort(u.serverURL(), listen))
+}
+
+// setServerURL 直接把连接地址换成新值并落盘（界面线程调用）。
+func (u *ui) setServerURL(newURL string) {
 	if newURL == "" || newURL == u.serverURL() {
 		return
 	}
@@ -769,6 +805,8 @@ func (u *ui) syncServerURL(listen string) {
 		u.urlEntry.SetText(newURL)
 	}
 	_ = saveConf(c)
+	// 地址变了，设置页下次打开要重新读服务端当前配置
+	u.setLoaded = false
 }
 
 // rotateToken 生成新 Token 并立即在服务端启用：旧 Token 立刻失效，
@@ -844,7 +882,9 @@ func (u *ui) build() fyne.CanvasObject {
 	u.installHint = widget.NewLabel(defaultInstallHint)
 	u.installHint.Wrapping = fyne.TextWrapWord
 	u.installBtn = widget.NewButton("一键安装本机服务端", func() { u.installServer() })
-	u.installBox = container.NewVBox(u.installHint, u.installBtn)
+	u.findBtn = widget.NewButton("查找服务端实际端口", func() { go u.tryRecover(true) })
+	u.findBtn.Hide()
+	u.installBox = container.NewVBox(u.installHint, u.installBtn, u.findBtn)
 	u.installBox.Hide()
 
 	u.svcResult = widget.NewLabel("")
@@ -1075,6 +1115,40 @@ func (u *ui) windowAction(kind string) {
 	}
 }
 
+// tryRecover 扫描本机监听端口，找出实际在跑的 mugshot-server 并把连接地址改回它。
+// force=false 时带 20 秒冷却，避免离线期间反复扫描。
+func (u *ui) tryRecover(force bool) {
+	if !u.recoverBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer u.recoverBusy.Store(false)
+
+	if !force {
+		u.recoverMu.Lock()
+		if time.Since(u.lastRecover) < 20*time.Second {
+			u.recoverMu.Unlock()
+			return
+		}
+		u.lastRecover = time.Now()
+		u.recoverMu.Unlock()
+	}
+
+	found := discoverServerURL()
+	if found == "" || found == u.serverURL() {
+		if force {
+			fyne.Do(func() {
+				u.svcResult.SetText("没有在本机找到正在运行的 mugshot-server（已扫描全部监听端口）")
+			})
+		}
+		return
+	}
+	fyne.Do(func() {
+		old := u.serverURL()
+		u.setServerURL(found)
+		u.svcResult.SetText(fmt.Sprintf("服务端实际监听在 %s（原先填的是 %s），已自动改回连接地址；如需换端口请到\"设置\"页重新保存。", found, old))
+	})
+}
+
 // selectTab 切换到指定标签页（界面线程调用）。
 func (u *ui) selectTab(name string) {
 	if u.tabs == nil {
@@ -1159,6 +1233,10 @@ func (u *ui) refreshHealth() {
 	data, err := cli.get("/health", false)
 	if err != nil {
 		u.online.Store(false)
+		// 本机服务端"连不上"多半是端口对不上：自动找出它实际监听的端口并改回
+		if u.serverURLIsLocal() && serverInstalled() {
+			u.tryRecover(false)
+		}
 		tx := fmt.Sprintf("无法连接 %s（%v）", cli.base, err)
 		// 内容不变就不排队到界面线程，离线时每 2 秒一次的重绘会拖慢点击响应
 		u.mu.Lock()
