@@ -1507,8 +1507,11 @@ func (u *ui) doUpdate() {
 		}
 	}
 	fyne.Do(func() {
-		u.verLabel.SetText("等待 40 秒后服务端版本仍未变化（当前 " + resp.Current + "），更新没有生效；请点「手动更新服务端」改用 deb 升级")
+		u.verLabel.SetText("自更新未生效（服务端版本仍是 " + resp.Current + "），改用 deb 升级……")
 	})
+	// 旧版本服务端没有可写预检，会先回"正在更新"再在后台失败；
+	// 这里看到版本没变就自动改用 deb 升级，避免用户以为更新好了
+	u.upgradeByDeb()
 }
 
 // 三种日志视图的说明文案。
