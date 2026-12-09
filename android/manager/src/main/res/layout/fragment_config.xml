@@ -32,9 +32,28 @@
                 android:hint=":8080"
                 android:inputType="text" />
 
+            <TextView style="@style/ConfigLabel" android:text="数据目录（修改后需重启服务）" />
+            <EditText
+                android:id="@+id/cfg_datadir"
+                style="@style/ConfigInput"
+                android:hint="/var/lib/mugshot/data"
+                android:inputType="text" />
+
             <TextView style="@style/ConfigLabel" android:text="上报限流（次/分钟，1-100000）" />
             <EditText
                 android:id="@+id/cfg_rate"
+                style="@style/ConfigInput"
+                android:inputType="number" />
+
+            <TextView style="@style/ConfigLabel" android:text="按需上报等待（毫秒，500-60000）" />
+            <EditText
+                android:id="@+id/cfg_fresh_timeout"
+                style="@style/ConfigInput"
+                android:inputType="number" />
+
+            <TextView style="@style/ConfigLabel" android:text="按需上报冷却（毫秒，0-600000）" />
+            <EditText
+                android:id="@+id/cfg_fresh_cooldown"
                 style="@style/ConfigInput"
                 android:inputType="number" />
 
@@ -50,6 +69,13 @@
                 style="@style/ConfigInput"
                 android:inputType="number" />
 
+            <TextView style="@style/ConfigLabel" android:text="GitHub 仓库（owner/repo，用于检查更新）" />
+            <EditText
+                android:id="@+id/cfg_repo"
+                style="@style/ConfigInput"
+                android:hint="huliaiya/Mugshot"
+                android:inputType="text" />
+
             <TextView style="@style/ConfigLabel" android:text="GitHub 下载镜像（可留空）" />
             <EditText
                 android:id="@+id/cfg_mirror"
@@ -63,6 +89,22 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:text="自动检查更新"
+                android:textColor="@color/text_main" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/cfg_autoapply"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="自动更新（发现新版本后自动下载并重启服务）"
+                android:textColor="@color/text_main" />
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/cfg_webui"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="开放浏览器管理面板 /ui/（修改后需重启服务）"
                 android:textColor="@color/text_main" />
 
             <Button
@@ -119,7 +161,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:lineSpacingMultiplier="1.4"
-            android:text="保存后即时生效，无需重启。修改监听端口会热切换：若改了端口，本 App 仍需用新地址重新连接。轮换 Token 后旧 Token 立即失效。"
+            android:text="保存后多数即时生效，无需重启。修改监听端口会热切换，App 会自动改用新端口。数据目录与 Web 面板开关需要重启服务才生效。轮换 Token 后旧 Token 立即失效。"
             android:textColor="@color/text_sub"
             android:textSize="12sp" />
     </LinearLayout>

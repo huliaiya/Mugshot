@@ -184,15 +184,20 @@ func (u *ui) setInstallState(hint string, enabled bool) {
 	}
 }
 
-// installServer 下载并安装本机服务端 deb，安装完成后由轮询自动恢复连接。
-// 全过程逐条写入安装日志，可在"运行日志"页查看。
-func (u *ui) installServer() {
+// installServer 一键安装本机服务端（未安装时）。
+func (u *ui) installServer() { u.runDebInstall("安装") }
+
+// upgradeByDeb 用 deb 升级已安装的服务端（自更新不可用时，例如 deb 装法 /usr 只读）。
+func (u *ui) upgradeByDeb() { u.runDebInstall("升级") }
+
+// runDebInstall 下载官方 deb 并用 apt 安装/升级，全程写入安装日志。
+func (u *ui) runDebInstall(action string) {
 	if u.installBusy.Load() {
 		return
 	}
 	u.installBusy.Store(true)
 	u.setInstallState("正在查询最新版本……", false)
-	u.appendInstallLog("开始一键安装本机服务端")
+	u.appendInstallLog("开始" + action + "本机服务端（deb）")
 	go func() {
 		defer u.installBusy.Store(false)
 		report := func(hint string, enabled bool) {
@@ -219,7 +224,7 @@ func (u *ui) installServer() {
 		}
 		defer os.Remove(dest)
 		u.appendInstallLog("下载完成，校验通过")
-		report("正在安装（可能弹出授权窗口，请确认）……", false)
+		report("正在"+action+"（可能弹出授权窗口，请确认）……", false)
 		out, err := installDeb(dest)
 		if err != nil {
 			u.appendInstallLog("apt 输出：\n" + lastLines(out, 20))
@@ -229,7 +234,7 @@ func (u *ui) installServer() {
 		if tail := lastLines(out, 8); tail != "" {
 			u.appendInstallLog("apt 输出：\n" + tail)
 		}
-		report("服务端已安装并启动，正在连接……", false)
+		report("服务端已"+action+"，正在连接……", false)
 		u.online.Store(false)
 		// 装完服务由 postinst 拉起，轮询会自动恢复；这里再主动试一次加速反馈
 		for i := 0; i < 15; i++ {
@@ -240,7 +245,7 @@ func (u *ui) installServer() {
 				return
 			}
 		}
-		report("已安装，但服务仍未响应，请点\"启动服务\"或查看运行日志", true)
+		report("已"+action+"，但服务仍未响应，请点\"启动服务\"或查看运行日志", true)
 	}()
 }
 

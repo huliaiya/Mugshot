@@ -17,16 +17,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.URI
 
-/** 配置页：读取并远程修改服务器设置（全部热生效），支持一键轮换 Token。 */
+/** 配置页：读取并远程修改服务端全部设置（多数热生效），支持一键轮换 Token。 */
 class ConfigFragment : Fragment() {
 
     private lateinit var editListen: EditText
+    private lateinit var editDataDir: EditText
     private lateinit var editRate: EditText
+    private lateinit var editFreshTimeout: EditText
+    private lateinit var editFreshCooldown: EditText
     private lateinit var editRetention: EditText
     private lateinit var editTimeout: EditText
+    private lateinit var editRepo: EditText
     private lateinit var editMirror: EditText
     private lateinit var switchAutoCheck: SwitchCompat
+    private lateinit var switchAutoApply: SwitchCompat
+    private lateinit var switchWebUi: SwitchCompat
     private lateinit var tokenView: TextView
     private lateinit var progress: ProgressBar
 
@@ -35,11 +42,17 @@ class ConfigFragment : Fragment() {
     ): View {
         val v = inflater.inflate(R.layout.fragment_config, container, false)
         editListen = v.findViewById(R.id.cfg_listen)
+        editDataDir = v.findViewById(R.id.cfg_datadir)
         editRate = v.findViewById(R.id.cfg_rate)
+        editFreshTimeout = v.findViewById(R.id.cfg_fresh_timeout)
+        editFreshCooldown = v.findViewById(R.id.cfg_fresh_cooldown)
         editRetention = v.findViewById(R.id.cfg_retention)
         editTimeout = v.findViewById(R.id.cfg_timeout)
+        editRepo = v.findViewById(R.id.cfg_repo)
         editMirror = v.findViewById(R.id.cfg_mirror)
         switchAutoCheck = v.findViewById(R.id.cfg_autocheck)
+        switchAutoApply = v.findViewById(R.id.cfg_autoapply)
+        switchWebUi = v.findViewById(R.id.cfg_webui)
         tokenView = v.findViewById(R.id.cfg_token)
         progress = v.findViewById(R.id.cfg_progress)
 
@@ -70,11 +83,17 @@ class ConfigFragment : Fragment() {
 
     private fun fill(c: ServerConfig) {
         editListen.setText(c.listen)
+        editDataDir.setText(c.dataDir)
         editRate.setText(c.reportRatePerMin.toString())
+        editFreshTimeout.setText(c.freshTimeoutMs.toString())
+        editFreshCooldown.setText(c.freshCooldownMs.toString())
         editRetention.setText(c.retentionDays.toString())
         editTimeout.setText(c.onlineTimeoutSec.toString())
+        editRepo.setText(c.githubRepo)
         editMirror.setText(c.githubMirror)
         switchAutoCheck.isChecked = c.updateAutoCheck
+        switchAutoApply.isChecked = c.updateAutoApply
+        switchWebUi.isChecked = c.webuiEnabled
         tokenView.text = c.token
     }
 
@@ -82,11 +101,18 @@ class ConfigFragment : Fragment() {
         val patch = JSONObject()
         val listen = editListen.text.toString().trim()
         if (listen.isNotBlank()) patch.put("listen", listen)
+        val dataDir = editDataDir.text.toString().trim()
+        if (dataDir.isNotBlank()) patch.put("data_dir", dataDir)
         editRate.text.toString().toIntOrNull()?.let { patch.put("report_rate_per_min", it) }
+        editFreshTimeout.text.toString().toIntOrNull()?.let { patch.put("fresh_timeout_ms", it) }
+        editFreshCooldown.text.toString().toIntOrNull()?.let { patch.put("fresh_cooldown_ms", it) }
         editRetention.text.toString().toIntOrNull()?.let { patch.put("retention_days", it) }
         editTimeout.text.toString().toIntOrNull()?.let { patch.put("online_timeout_sec", it) }
+        patch.put("github_repo", editRepo.text.toString().trim())
         patch.put("github_mirror", editMirror.text.toString().trim())
         patch.put("update_auto_check", switchAutoCheck.isChecked)
+        patch.put("update_auto_apply", switchAutoApply.isChecked)
+        patch.put("webui_enabled", switchWebUi.isChecked)
 
         progress.visibility = View.VISIBLE
         viewLifecycleOwner.lifecycleScope.launch {
@@ -96,10 +122,34 @@ class ConfigFragment : Fragment() {
             if (view == null) return@launch
             progress.visibility = View.GONE
             when (result) {
-                is String -> Toast.makeText(requireContext(), result, Toast.LENGTH_LONG).show()
+                is SaveResult -> {
+                    var msg = result.note
+                    if (result.restartRequired) msg += "\n（数据目录与 Web 面板开关需重启服务后生效）"
+                    // 端口热切换后本 App 要跟着换地址，否则会一直连不上
+                    if (result.listenChanged && result.listen.isNotBlank()) {
+                        applyListen(result.listen)
+                        msg += "\n已自动改用新地址：${Prefs.serverUrl}"
+                    }
+                    Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+                    load()
+                }
                 is Exception -> Toast.makeText(requireContext(), "保存失败：${result.message}", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    /** 把服务端新的监听端口套到本机保存的地址上（主机与协议保持不变）。 */
+    private fun applyListen(listen: String) {
+        val old = Prefs.serverUrl
+        val port = listen.substringAfterLast(':')
+        if (port.isBlank()) return
+        val scheme = if (old.startsWith("https")) "https" else "http"
+        val host = try {
+            URI(old).host ?: "127.0.0.1"
+        } catch (e: Exception) {
+            "127.0.0.1"
+        }
+        Prefs.serverUrl = "$scheme://$host:$port"
     }
 
     private fun regenToken() {
@@ -121,7 +171,7 @@ class ConfigFragment : Fragment() {
             }
             if (view == null) return@launch
             when (result) {
-                is String -> {
+                is SaveResult -> {
                     // 轮换成功后本机旧 token 已失效，更新为新 token 保持连接
                     Prefs.token = newToken
                     tokenView.text = newToken

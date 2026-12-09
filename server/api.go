@@ -227,19 +227,22 @@ func (a *API) handleLocalConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// adminConfigSettings 是 GET /admin/config 返回给 GUI 的服务端设置视图。
+// adminConfigSettings 是 GET /admin/config 返回给 GUI / 管理端 App 的服务端设置视图。
 type adminConfigSettings struct {
 	OK               bool   `json:"ok"`
 	Listen           string `json:"listen"`
 	Token            string `json:"token"`
 	DataDir          string `json:"data_dir"`
 	ReportRatePerMin int    `json:"report_rate_per_min"`
+	FreshTimeoutMs   int    `json:"fresh_timeout_ms"`
+	FreshCooldownMs  int    `json:"fresh_cooldown_ms"`
 	RetentionDays    int    `json:"retention_days"`
 	OnlineTimeoutSec int    `json:"online_timeout_sec"`
 	GithubRepo       string `json:"github_repo"`
 	GithubMirror     string `json:"github_mirror"`
 	UpdateAutoCheck  bool   `json:"update_auto_check"`
 	UpdateAutoApply  bool   `json:"update_auto_apply"`
+	WebUIEnabled     bool   `json:"webui_enabled"`
 }
 
 func (a *API) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
@@ -251,12 +254,15 @@ func (a *API) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 			Token:            a.cfg.GetToken(),
 			DataDir:          a.cfg.GetDataDir(),
 			ReportRatePerMin: a.cfg.GetReportRatePerMin(),
+			FreshTimeoutMs:   a.cfg.GetFreshTimeoutMs(),
+			FreshCooldownMs:  a.cfg.GetFreshCooldownMs(),
 			RetentionDays:    a.cfg.GetRetentionDays(),
 			OnlineTimeoutSec: a.cfg.GetOnlineTimeoutSec(),
 			GithubRepo:       a.cfg.GetGithubRepo(),
 			GithubMirror:     a.cfg.GetGithubMirror(),
 			UpdateAutoCheck:  a.cfg.GetUpdateAutoCheck(),
 			UpdateAutoApply:  a.cfg.GetUpdateAutoApply(),
+			WebUIEnabled:     a.cfg.GetWebUIEnabled(),
 		})
 	case http.MethodPost:
 		a.handleSetConfig(w, r)
@@ -287,12 +293,17 @@ func (a *API) handleAdminLogs(w http.ResponseWriter, r *http.Request) {
 type configPatch struct {
 	Listen           *string `json:"listen"`
 	Token            *string `json:"token"`
+	DataDir          *string `json:"data_dir"`
 	ReportRatePerMin *int    `json:"report_rate_per_min"`
+	FreshTimeoutMs   *int    `json:"fresh_timeout_ms"`
+	FreshCooldownMs  *int    `json:"fresh_cooldown_ms"`
 	RetentionDays    *int    `json:"retention_days"`
 	OnlineTimeoutSec *int    `json:"online_timeout_sec"`
+	GithubRepo       *string `json:"github_repo"`
 	GithubMirror     *string `json:"github_mirror"`
 	UpdateAutoCheck  *bool   `json:"update_auto_check"`
 	UpdateAutoApply  *bool   `json:"update_auto_apply"`
+	WebUIEnabled     *bool   `json:"webui_enabled"`
 }
 
 // handleSetConfig 校验并应用 GUI 提交的设置，全部热生效（监听地址换端口无需重启），
@@ -335,6 +346,14 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "上报频率需在 1-100000 次/分钟之间"})
 		return
 	}
+	if p.FreshTimeoutMs != nil && !between(*p.FreshTimeoutMs, 500, 60000) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "按需上报等待需在 500-60000 毫秒之间"})
+		return
+	}
+	if p.FreshCooldownMs != nil && !between(*p.FreshCooldownMs, 0, 600000) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "按需上报冷却需在 0-600000 毫秒之间"})
+		return
+	}
 	if p.RetentionDays != nil && !between(*p.RetentionDays, 1, 3650) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "保留天数需在 1-3650 之间"})
 		return
@@ -342,6 +361,17 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 	if p.OnlineTimeoutSec != nil && !between(*p.OnlineTimeoutSec, 5, 86400) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "离线判定需在 5-86400 秒之间"})
 		return
+	}
+	if p.DataDir != nil && strings.TrimSpace(*p.DataDir) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "数据目录不能为空"})
+		return
+	}
+	if p.GithubRepo != nil {
+		repo := strings.TrimSpace(*p.GithubRepo)
+		if repo != "" && strings.Count(repo, "/") != 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "GitHub 仓库格式应为 owner/repo"})
+			return
+		}
 	}
 	if p.GithubMirror != nil {
 		m := strings.TrimSpace(*p.GithubMirror)
@@ -381,6 +411,7 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ---- 生效到内存（热更新，无需重启）----
+	dataDirChanged := false
 	a.cfg.Update(func(c *Config) {
 		if newListen != "" {
 			c.Listen = newListen
@@ -392,14 +423,28 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 			c.DeviceToken = ""
 			c.PluginToken = ""
 		}
+		if p.DataDir != nil {
+			dir := strings.TrimSpace(*p.DataDir)
+			dataDirChanged = dir != c.DataDir
+			c.DataDir = dir
+		}
 		if p.ReportRatePerMin != nil {
 			c.ReportRatePerMin = *p.ReportRatePerMin
+		}
+		if p.FreshTimeoutMs != nil {
+			c.FreshTimeoutMs = *p.FreshTimeoutMs
+		}
+		if p.FreshCooldownMs != nil {
+			c.FreshCooldownMs = *p.FreshCooldownMs
 		}
 		if p.RetentionDays != nil {
 			c.RetentionDays = *p.RetentionDays
 		}
 		if p.OnlineTimeoutSec != nil {
 			c.OnlineTimeoutSec = *p.OnlineTimeoutSec
+		}
+		if p.GithubRepo != nil {
+			c.GithubRepo = strings.TrimSpace(*p.GithubRepo)
 		}
 		if p.GithubMirror != nil {
 			c.GithubMirror = strings.TrimSpace(*p.GithubMirror)
@@ -410,17 +455,25 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		if p.UpdateAutoApply != nil {
 			c.UpdateAutoApply = *p.UpdateAutoApply
 		}
+		if p.WebUIEnabled != nil {
+			c.WebUIEnabled = *p.WebUIEnabled
+		}
 	})
 
-	log.Printf("[api] 设置已更新 ip=%s listen=%v listen_changed=%v token_rotated=%v",
-		remoteIP(r), p.Listen != nil, listenChanged, rotated)
+	log.Printf("[api] 设置已更新 ip=%s listen=%v listen_changed=%v token_rotated=%v data_dir_changed=%v",
+		remoteIP(r), p.Listen != nil, listenChanged, rotated, dataDirChanged)
 	note := "已保存并即时生效"
 	if listenChanged {
 		note = "已保存并即时生效，监听端口已切换到 " + a.cfg.GetListen()
 	}
+	// 数据目录在启动时打开存储，修改后必须重启才生效；Web 面板开关同理（路由启动时注册）
+	restartRequired := dataDirChanged || p.WebUIEnabled != nil
+	if restartRequired {
+		note += "，部分改动需重启服务后生效"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
-		"restart_required": false,
+		"restart_required": restartRequired,
 		"listen":           a.cfg.GetListen(),
 		"listen_changed":   listenChanged,
 		"note":             note,
@@ -445,14 +498,26 @@ func (a *API) persistConfig(p configPatch, rotated *bool) error {
 		delete(m, "plugin_token")
 		*rotated = true
 	}
+	if p.DataDir != nil {
+		m["data_dir"] = strings.TrimSpace(*p.DataDir)
+	}
 	if p.ReportRatePerMin != nil {
 		m["report_rate_per_min"] = *p.ReportRatePerMin
+	}
+	if p.FreshTimeoutMs != nil {
+		m["fresh_timeout_ms"] = *p.FreshTimeoutMs
+	}
+	if p.FreshCooldownMs != nil {
+		m["fresh_cooldown_ms"] = *p.FreshCooldownMs
 	}
 	if p.RetentionDays != nil {
 		m["retention_days"] = *p.RetentionDays
 	}
 	if p.OnlineTimeoutSec != nil {
 		m["online_timeout_sec"] = *p.OnlineTimeoutSec
+	}
+	if p.GithubRepo != nil {
+		m["github_repo"] = strings.TrimSpace(*p.GithubRepo)
 	}
 	if p.GithubMirror != nil {
 		m["github_mirror"] = strings.TrimSpace(*p.GithubMirror)
@@ -462,6 +527,9 @@ func (a *API) persistConfig(p configPatch, rotated *bool) error {
 	}
 	if p.UpdateAutoApply != nil {
 		m["update_auto_apply"] = *p.UpdateAutoApply
+	}
+	if p.WebUIEnabled != nil {
+		m["webui_enabled"] = *p.WebUIEnabled
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -713,6 +781,29 @@ func (a *API) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// selfUpdatePrecheck 预检安装目录是否可写。
+// deb 安装时 systemd 的 ProtectSystem=strict 会把 /usr 挂成只读，
+// 自更新替换二进制必然失败；提前失败并给出可操作的原因，
+// 而不是先回"正在更新"再在后台悄悄失败。
+func selfUpdatePrecheck() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.Abs(exe); err != nil {
+		return err
+	}
+	dir := filepath.Dir(exe)
+	f, err := os.CreateTemp(dir, ".mugshot-update-*")
+	if err != nil {
+		return fmt.Errorf("安装目录 %s 不可写（%v）", dir, err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
 func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
@@ -725,6 +816,15 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !NewerThan(rel.Tag, releaseTag) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": false, "current": version, "latest": rel.Tag, "note": "已是最新版本"})
+		return
+	}
+	if err := selfUpdatePrecheck(); err != nil {
+		log.Printf("[update] 自更新预检失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":    false,
+			"error": "无法自更新：" + err.Error(),
+			"hint":  "deb 安装方式下 /usr 只读（systemd ProtectSystem=strict），请用 deb 升级：sudo apt install ./mugshot-server_*.deb，或在桌面 GUI 点「手动更新服务端」自动走 deb 升级",
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": true, "from": version, "to": rel.Tag, "note": "正在后台下载并应用，进程将自动重启"})

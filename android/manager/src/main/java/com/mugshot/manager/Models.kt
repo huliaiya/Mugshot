@@ -47,12 +47,15 @@ data class ServerConfig(
     var token: String,
     var dataDir: String,
     var reportRatePerMin: Int,
+    var freshTimeoutMs: Int,
+    var freshCooldownMs: Int,
     var retentionDays: Int,
     var onlineTimeoutSec: Int,
     var githubRepo: String,
     var githubMirror: String,
     var updateAutoCheck: Boolean,
     var updateAutoApply: Boolean,
+    var webuiEnabled: Boolean,
 ) {
     companion object {
         fun from(o: JSONObject) = ServerConfig(
@@ -60,12 +63,32 @@ data class ServerConfig(
             token = o.optString("token"),
             dataDir = o.optString("data_dir"),
             reportRatePerMin = o.optInt("report_rate_per_min", 30),
+            freshTimeoutMs = o.optInt("fresh_timeout_ms", 5000),
+            freshCooldownMs = o.optInt("fresh_cooldown_ms", 5000),
             retentionDays = o.optInt("retention_days", 7),
             onlineTimeoutSec = o.optInt("online_timeout_sec", 120),
             githubRepo = o.optString("github_repo"),
             githubMirror = o.optString("github_mirror"),
             updateAutoCheck = o.optBoolean("update_auto_check"),
             updateAutoApply = o.optBoolean("update_auto_apply"),
+            webuiEnabled = o.optBoolean("webui_enabled"),
+        )
+    }
+}
+
+/** POST /admin/config 的返回：提示文案、是否换了端口、是否需要重启。 */
+data class SaveResult(
+    val note: String,
+    val listen: String,
+    val listenChanged: Boolean,
+    val restartRequired: Boolean,
+) {
+    companion object {
+        fun from(o: JSONObject) = SaveResult(
+            note = o.optString("note", "已保存"),
+            listen = o.optString("listen"),
+            listenChanged = o.optBoolean("listen_changed"),
+            restartRequired = o.optBoolean("restart_required"),
         )
     }
 }

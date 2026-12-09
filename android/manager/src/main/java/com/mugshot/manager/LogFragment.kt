@@ -76,7 +76,7 @@ class LogFragment : Fragment() {
                 is Exception -> {
                     // 服务端还没升级时 /admin/logs 不存在，直接说清原因而不是甩一个 404
                     val msg = if ((result as? ApiException)?.code == 404) {
-                        "服务端版本过旧：v1.2.26 之前没有运行日志接口，请先升级服务端"
+                        "服务端版本过旧（v1.2.26 之前没有运行日志接口）。请在服务器桌面打开「Mugshot 服务端」→「接入信息」→「手动更新服务端」升级，或用新 deb 重新安装"
                     } else {
                         "读取日志失败：${result.message}"
                     }

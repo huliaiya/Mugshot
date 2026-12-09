@@ -61,9 +61,9 @@ class ApiClient(baseUrl: String, private val token: String) {
     /** GET /admin/logs：服务本次运行以来的运行日志文本。 */
     fun logs(lines: Int = 500): String = call("/admin/logs?lines=$lines").optString("logs")
 
-    /** 提交设置补丁，返回服务端 note（如"已保存并即时生效"）。 */
-    fun saveConfig(patch: JSONObject): String =
-        call("/admin/config", "POST", patch).optString("note", "已保存")
+    /** 提交设置补丁，返回服务端的提示与端口/重启信息。 */
+    fun saveConfig(patch: JSONObject): SaveResult =
+        SaveResult.from(call("/admin/config", "POST", patch))
 
     /** 设备管理：hide（移除，保留历史）/ unhide（恢复）/ delete（彻底删除）。 */
     fun deviceAction(id: String, action: String) {

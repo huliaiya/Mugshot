@@ -1449,13 +1449,21 @@ func (u *ui) checkUpdate() {
 
 // doUpdate 走服务端 POST /admin/update 自更新链路：
 // 服务端后台下载新版本替换自身二进制后退出，systemd Restart=always 拉起新版本。
+// deb 安装（/usr 只读）时服务端会直接返回"无法自更新"，这里自动改用 deb 升级，
+// 不再像以前那样先回"正在更新"再在后台失败、界面还误报成功。
 func (u *ui) doUpdate() {
 	cli := u.client()
 	fyne.Do(func() { u.verLabel.SetText("正在请求更新……") })
 
 	data, err := cli.post("/admin/update", true)
 	if err != nil {
-		fyne.Do(func() { u.verLabel.SetText("更新请求失败：" + err.Error()) })
+		msg := err.Error()
+		if strings.Contains(msg, "无法自更新") || strings.Contains(msg, "不可写") {
+			fyne.Do(func() { u.verLabel.SetText("当前安装方式不支持自更新，改用 deb 升级……") })
+			u.upgradeByDeb()
+			return
+		}
+		fyne.Do(func() { u.verLabel.SetText("更新请求失败：" + msg) })
 		return
 	}
 	var resp struct {
@@ -1478,8 +1486,8 @@ func (u *ui) doUpdate() {
 	}
 	fyne.Do(func() { u.verLabel.SetText("服务端正在后台下载新版本并重启，请稍候……") })
 
-	// 轮询 /health：服务短暂离线（重启中）后应以新版本回来
-	for i := 0; i < 30; i++ {
+	// 轮询 /health：必须真的看到版本变化才算成功
+	for i := 0; i < 20; i++ {
 		time.Sleep(2 * time.Second)
 		data, err := cli.get("/health", false)
 		if err != nil {
@@ -1489,8 +1497,7 @@ func (u *ui) doUpdate() {
 		if json.Unmarshal(data, &h) != nil || !h.OK {
 			continue
 		}
-		// 版本变化即成功；连续 8 秒仍是旧版本则视为已是该版本（如重新构建）
-		if h.Version != resp.Current || i >= 4 {
+		if h.Version != resp.Current {
 			ver := h.Version
 			fyne.Do(func() {
 				u.verLabel.SetText("更新完成，服务已恢复，当前版本 " + ver)
@@ -1499,14 +1506,16 @@ func (u *ui) doUpdate() {
 			return
 		}
 	}
-	fyne.Do(func() { u.verLabel.SetText("等待服务重启超时，请稍后点击\"检查更新\"确认") })
+	fyne.Do(func() {
+		u.verLabel.SetText("等待 40 秒后服务端版本仍未变化（当前 " + resp.Current + "），更新没有生效；请点「手动更新服务端」改用 deb 升级")
+	})
 }
 
 // 三种日志视图的说明文案。
 const (
-	logHintRestart = "只看本次运行：显示服务最近一次启动以来的日志（最多 500 行，完整历史可用 journalctl 查看）；本页可见时每 5 秒自动刷新最新内容。"
-	logHint24h     = "最近 24 小时：跨重启查看历史日志（最多 500 行，完整历史可用 journalctl 查看；重启不清除日志文件）。"
-	logHintInstall = "一键安装日志：记录「一键安装本机服务端」每一步的输出；点其他按钮可切回服务日志。"
+	logHintRestart = "只看本次运行：显示服务本次运行以来的日志（来自服务端接口，不需要任何系统权限）；本页可见时每 5 秒自动刷新最新内容。"
+	logHint24h     = "最近 24 小时：跨重启查看历史日志（需要 journal 读取权限；没有时自动退回本次运行日志并说明）。"
+	logHintInstall = "一键安装日志：记录「一键安装 / deb 升级服务端」每一步的输出；点其他按钮可切回服务日志。"
 )
 
 // setLogMode 切换日志视图并同步按钮与说明文案（界面线程调用）。
@@ -1591,16 +1600,17 @@ func (u *ui) refreshRunLog() {
 	}
 	go func() {
 		defer u.logBusy.Store(false)
-		text, err := serverLogs(mode)
+		text, err := u.fetchRunLog(mode)
 		state := serviceState()
 		fyne.Do(func() {
 			if err != nil {
 				text = "读取日志失败：" + err.Error() +
-					"\n\n提示：把当前用户加入日志组后无需授权即可查看：\n  sudo usermod -aG systemd-journal $USER\n然后注销重新登录。"
+					"\n\n提示：日志来自服务端接口（服务未启动时读不到）；" +
+					"跨重启历史需要 journal 权限：sudo usermod -aG systemd-journal $USER 后注销重登。"
 			} else if logLooksEmpty(text) {
 				text = "没有读到日志。\n\n可能原因：\n" +
 					"1. 服务未启动或本次运行还没产生日志（可在概览页点\"启动服务\"）\n" +
-					"2. 当前用户没有 journal 读取权限：sudo usermod -aG systemd-journal $USER 后注销重登\n\n" +
+					"2. 服务端版本过旧（v1.2.26 之前没有日志接口），请先升级服务端\n\n" +
 					"也可以切换到\"查看最近 24 小时\"。"
 			}
 			// 服务没在跑时把状态摆在最前面，避免"日志为空"让人一头雾水
@@ -1676,56 +1686,37 @@ func serviceStartSince() (string, bool) {
 // 无 GPU（软件渲染）设备上会造成明显卡顿，超长日志请用 journalctl 查看。
 const maxLogLines = 500
 
-// logLooksEmpty 判断 journalctl 是否"什么都没读到"。
-// 普通用户没有 journal 权限时 journalctl 仍然成功退出，但内容是 "-- No entries --"，
-// 这时不能当成"真的没有日志"，要继续走提权读取。
+// logLooksEmpty 判断读到的日志是否"什么都没有"。
 func logLooksEmpty(s string) bool {
 	t := strings.TrimSpace(s)
 	return t == "" || strings.Contains(t, "-- No entries --")
 }
 
-var (
-	journalPkMu   sync.Mutex
-	journalPkAt   time.Time
-	journalPkFail bool
-)
-
-// journalPkCooldown 提权读取失败后的冷却时间：日志页每 5 秒自动刷新，
-// 不做冷却的话没有权限时会反复弹授权窗口。
-const journalPkCooldown = 10 * time.Minute
-
-// pkexecJournal 提权读 journal；失败后进入冷却，冷却期内直接返回错误不再弹窗。
-func pkexecJournal(args []string) (string, error) {
-	journalPkMu.Lock()
-	if journalPkFail && time.Since(journalPkAt) < journalPkCooldown {
-		journalPkMu.Unlock()
-		return "", errors.New("没有 journal 读取权限（已冷却，稍后自动重试）")
-	}
-	journalPkMu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "pkexec", append([]string{"journalctl"}, args...)...).Output()
-	journalPkMu.Lock()
-	journalPkAt = time.Now()
-	journalPkFail = err != nil
-	journalPkMu.Unlock()
+// apiLogs 通过服务端接口读取运行日志：不需要任何系统权限，服务在跑就一定能读到。
+func (u *ui) apiLogs(lines int) (string, error) {
+	data, err := u.client().get("/admin/logs?lines="+strconv.Itoa(lines), true)
 	if err != nil {
-		return "", fmt.Errorf("提权读取 journalctl 失败（%v）", err)
+		return "", err
 	}
-	return string(out), nil
+	var resp struct {
+		OK   bool   `json:"ok"`
+		Logs string `json:"logs"`
+	}
+	if json.Unmarshal(data, &resp) != nil || !resp.OK {
+		return "", errors.New("日志接口响应格式异常")
+	}
+	return resp.Logs, nil
 }
 
-// serverLogs 优先直接读 journal（用户在 systemd-journal/adm 组内即可）。
-// 直接读不到内容时改用 pkexec 提权读一次（可能是没有 journal 权限，也可能确实没日志）；
-// 两者都带超时，避免界面卡在授权等待。
+// journalLogs 直接读 journal（用户在 systemd-journal/adm 组内或 root 才读得到）。
+// 这里绝不调用 pkexec：日志页每 5 秒自动刷新，反复弹管理员密码窗口没法用。
 // mode = "restart" 只取服务最近一次启动之后的日志；"24h" 取最近 24 小时。
-func serverLogs(mode string) (string, error) {
+func journalLogs(mode string) (string, error) {
 	args := []string{"-u", "mugshot-server", "--no-pager", "-n", fmt.Sprint(maxLogLines)}
-	if mode == "restart" {
+	if mode == logModeRestart {
 		since, ok := serviceStartSince()
 		if !ok {
-			return "", errors.New("无法获取服务启动时间（服务可能未启动，或 systemctl 不可用），可切换到\"最近 24 小时\"视图")
+			return "", errors.New("无法获取服务启动时间（服务可能未启动，或 systemctl 不可用）")
 		}
 		args = append(args, "--since", since)
 	} else {
@@ -1733,14 +1724,40 @@ func serverLogs(mode string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "journalctl", args...).Output(); err == nil {
-		text := string(out)
-		// root 读到的空内容就是真的没日志；普通用户读到空多半是没权限，继续提权读
-		if !logLooksEmpty(text) || os.Geteuid() == 0 {
-			return text, nil
+	out, err := exec.CommandContext(ctx, "journalctl", args...).Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+// fetchRunLog 依次尝试：服务端日志接口（免权限）→ journalctl 直接读（免授权）。
+// 全程不弹管理员密码窗口。
+func (u *ui) fetchRunLog(mode string) (string, error) {
+	apiText, apiErr := u.apiLogs(maxLogLines)
+	apiOK := apiErr == nil && !logLooksEmpty(apiText)
+
+	if mode == logMode24h {
+		// 跨重启历史只有 journal 才有；没权限时退回服务端本次运行日志并说明
+		if jt, err := journalLogs(mode); err == nil && !logLooksEmpty(jt) {
+			return jt, nil
+		}
+		if apiOK {
+			return apiText + "\n\n（当前用户没有 journal 读取权限，" +
+				"「最近 24 小时」只显示服务本次运行的日志；" +
+				"执行 sudo usermod -aG systemd-journal $USER 并注销重登后可看完整历史）", nil
 		}
 	}
-	return pkexecJournal(args)
+	if apiOK {
+		return apiText, nil
+	}
+	if jt, err := journalLogs(mode); err == nil && !logLooksEmpty(jt) {
+		return jt, nil
+	}
+	if apiErr != nil {
+		return "", apiErr
+	}
+	return apiText, nil
 }
 
 func fmtUptime(sec int64) string {
