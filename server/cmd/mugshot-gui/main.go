@@ -1484,8 +1484,25 @@ func (u *ui) checkUpdate() {
 // 不再像以前那样先回"正在更新"再在后台失败、界面还误报成功。
 func (u *ui) doUpdate() {
 	cli := u.client()
-	fyne.Do(func() { u.verLabel.SetText("正在请求更新……") })
+	fyne.Do(func() { u.verLabel.SetText("正在检查更新……") })
 
+	// 先看服务端是否自认为已是最新：已经最新就别再折腾一遍
+	if v, err := u.fetchVersion(cli); err == nil && v.Latest != "" && !v.Update {
+		fyne.Do(func() {
+			u.verLabel.SetText("服务端已是最新（" + v.Latest + "，当前构建 " + v.Version + "）")
+		})
+		return
+	}
+
+	// deb 安装（/usr/bin）直接走 deb 升级：/usr 只读时自更新必然失败，
+	// 而且旧服务端的自更新逻辑不可靠（可能把镜像里的旧二进制换上去）
+	if u.serverURLIsLocal() && serverInstallKind() == "deb" {
+		fyne.Do(func() { u.verLabel.SetText("deb 安装方式，改用 deb 升级……") })
+		u.upgradeByDeb()
+		return
+	}
+
+	fyne.Do(func() { u.verLabel.SetText("正在请求更新……") })
 	data, err := cli.postSlow("/admin/update", 10*time.Minute)
 	if err != nil {
 		msg := err.Error()
@@ -1517,32 +1534,43 @@ func (u *ui) doUpdate() {
 	}
 	fyne.Do(func() { u.verLabel.SetText("服务端正在后台下载新版本并重启，请稍候……") })
 
-	// 轮询 /health：必须真的看到版本变化才算成功
+	// 成功判据不是"版本号变了"，而是服务端自己确认"已是最新"：
+	// 旧服务端可能把镜像里的旧二进制换上去，版本号变了但其实没升到最新
 	for i := 0; i < 20; i++ {
 		time.Sleep(2 * time.Second)
-		data, err := cli.get("/health", false)
-		if err != nil {
+		v, err := u.fetchVersion(cli)
+		if err != nil || v.Latest == "" {
 			continue
 		}
-		var h healthResp
-		if json.Unmarshal(data, &h) != nil || !h.OK {
-			continue
-		}
-		if h.Version != resp.Current {
-			ver := h.Version
+		if !v.Update {
+			latest, cur := v.Latest, v.Version
 			fyne.Do(func() {
-				u.verLabel.SetText("更新完成，服务已恢复，当前版本 " + ver)
+				u.verLabel.SetText(fmt.Sprintf("更新完成，服务端已是最新（%s，当前构建 %s）", latest, cur))
 				u.refreshHealth()
 			})
 			return
 		}
+		if i >= 4 {
+			break
+		}
 	}
 	fyne.Do(func() {
-		u.verLabel.SetText("自更新未生效（服务端版本仍是 " + resp.Current + "），改用 deb 升级……")
+		u.verLabel.SetText("自更新没有升到最新（服务端仍提示有新版本），改用 deb 升级……")
 	})
-	// 旧版本服务端没有可写预检，会先回"正在更新"再在后台失败；
-	// 这里看到版本没变就自动改用 deb 升级，避免用户以为更新好了
 	u.upgradeByDeb()
+}
+
+// fetchVersion 读取 /version：服务端当前构建、最新发布、是否还有更新。
+func (u *ui) fetchVersion(cli *client) (versionResp, error) {
+	data, err := cli.get("/version", false)
+	if err != nil {
+		return versionResp{}, err
+	}
+	var v versionResp
+	if err := json.Unmarshal(data, &v); err != nil {
+		return versionResp{}, err
+	}
+	return v, nil
 }
 
 // 三种日志视图的说明文案。

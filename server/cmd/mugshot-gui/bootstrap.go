@@ -27,17 +27,21 @@ const defaultGithubRepo = "huliaiya/Mugshot"
 // defaultInstallHint 服务端完全没装时的引导文案。
 const defaultInstallHint = "检测到本机没有运行中的 mugshot-server：当前只装了管理界面，需要一并安装后台服务。"
 
-// serverBinPaths 服务端二进制的常见安装位置（deb 装到 /usr/bin，install.sh 装到 /opt）。
-var serverBinPaths = []string{"/usr/bin/mugshot-server", "/opt/mugshot/mugshot-server"}
-
 // serverInstalled 判断本机是否已经装过服务端（用于区分"没装"与"装了但没运行"）。
 func serverInstalled() bool {
-	for _, p := range serverBinPaths {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return true
-		}
+	return serverInstallKind() != ""
+}
+
+// serverInstallKind 返回本机服务端的安装方式：deb（/usr/bin）、opt（install.sh 装到 /opt/mugshot），
+// 都没找到时返回空串。
+func serverInstallKind() string {
+	if st, err := os.Stat("/usr/bin/mugshot-server"); err == nil && !st.IsDir() {
+		return "deb"
 	}
-	return false
+	if st, err := os.Stat("/opt/mugshot/mugshot-server"); err == nil && !st.IsDir() {
+		return "opt"
+	}
+	return ""
 }
 
 type ghAsset struct {
