@@ -5,20 +5,21 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Type=notify：进程绑定端口、开始服务后通过 sd_notify 发送 READY=1。
 Type=notify
+NotifyAccess=main
+TimeoutStartSec=30s
+TimeoutStopSec=15s
 ExecStart=/opt/mugshot/mugshot-server --config /opt/mugshot/config.json
 WorkingDirectory=/opt/mugshot
 User=mugshot
 Group=mugshot
 
 # ---- 保活策略 ----
-# 进程无论正常退出、崩溃、被信号终止都自动拉起（推荐常驻服务使用）
 Restart=always
 RestartSec=5
-# 进程存活但卡死时由 watchdog 兜底：应用已内置 sd_notify WATCHDOG=1 心跳，
-# 需要时可取消注释启用。心跳间隔为 WatchdogSec 的一半。
+# 进程卡死时由 watchdog 兜底（应用内置 sd_notify 心跳，需启用时取消注释）
 # WatchdogSec=30
-# 如需每日定时重建进程以防内存缓慢泄漏，可取消注释（到点 systemd 会直接终止并重启）
 # RuntimeMaxSec=24h
 
 # ---- 日志统一走 journald ----
@@ -29,14 +30,22 @@ SyslogIdentifier=mugshot-server
 # ---- 基本加固 ----
 NoNewPrivileges=true
 ProtectSystem=strict
+# 注意：若把 MUGSHOT_INSTALL_DIR 指到 /home 或 /root 下，ProtectHome=true 会让
+# 二进制/配置不可读导致启动失败，此时请改为 ProtectHome=false。
 ProtectHome=true
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-# 配置目录需可写：GUI 的"设置"页会直接改写 /opt/mugshot/config.json
-ReadWritePaths=/opt/mugshot
+# 只允许 IPv4/IPv6 与本地 Unix socket（sd_notify 走 unixgram）
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 服务监听高端口、不做任何特权操作，丢弃全部 capability
+CapabilityBoundingSet=
+UMask=0027
+# 前缀 "-" 表示路径不存在也不报错，避免命名空间挂载失败（226/NAMESPACE）
+ReadWritePaths=-/opt/mugshot
 LimitNOFILE=65535
+# /opt/mugshot 可写，因此本安装方式支持一键自更新（替换二进制）。
 
 [Install]
 WantedBy=multi-user.target

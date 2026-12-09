@@ -5,7 +5,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Type=notify：进程绑定端口、开始服务后通过 sd_notify 发送 READY=1。
+# 显式设置启动超时，避免"READY 没送到时默认卡 90 秒"被误判为启动不了。
 Type=notify
+NotifyAccess=main
+TimeoutStartSec=30s
+TimeoutStopSec=15s
 ExecStart=/usr/bin/mugshot-server --config /etc/mugshot/config.json
 WorkingDirectory=/var/lib/mugshot
 User=mugshot
@@ -31,10 +36,20 @@ PrivateTmp=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
+# 只允许 IPv4/IPv6 与本地 Unix socket（sd_notify 走 unixgram）
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 服务监听高端口、不做任何特权操作，丢弃全部 capability
+CapabilityBoundingSet=
+UMask=0027
 StateDirectory=mugshot
-# 配置目录需可写：GUI 的"设置"页会直接改写 /etc/mugshot/config.json
-ReadWritePaths=/var/lib/mugshot /etc/mugshot
+# 重要：ReadWritePaths 前缀 "-" 表示"路径不存在也不报错"。
+# 不加 "-" 时，任一目录缺失会让 systemd 在挂载命名空间阶段直接失败
+# （status=226/NAMESPACE），现象就是"安装完服务起不来"。加 "-" 后可容错。
+ReadWritePaths=-/var/lib/mugshot -/etc/mugshot
 LimitNOFILE=65535
+# 注意：ProtectSystem=strict 会把 /usr 挂成只读，因此 deb 安装方式下
+# "一键自更新"（替换 /usr/bin/mugshot-server）会被拒绝；如需自更新请用
+# install.sh 安装到 /opt/mugshot（该目录在 ReadWritePaths 内）。
 
 [Install]
 WantedBy=multi-user.target
