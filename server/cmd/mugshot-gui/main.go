@@ -263,6 +263,7 @@ type ui struct {
 	setOnline    *widget.Entry
 	setMirror    *widget.Entry
 	setAutoChk   *widget.Check
+	setAutoApply *widget.Check
 	setResult    *widget.Label
 	setSaveBtn   *widget.Button
 	setLoaded    bool
@@ -638,6 +639,7 @@ type adminSettingsResp struct {
 	OnlineTimeoutSec int    `json:"online_timeout_sec"`
 	GithubMirror     string `json:"github_mirror"`
 	UpdateAutoCheck  bool   `json:"update_auto_check"`
+	UpdateAutoApply  bool   `json:"update_auto_apply"`
 }
 
 // refreshSettings 首次切到设置页时读取服务端当前设置回填表单。
@@ -669,6 +671,7 @@ func (u *ui) refreshSettings() {
 			u.setOnline.SetText(strconv.Itoa(s.OnlineTimeoutSec))
 			u.setMirror.SetText(s.GithubMirror)
 			u.setAutoChk.SetChecked(s.UpdateAutoCheck)
+			u.setAutoApply.SetChecked(s.UpdateAutoApply)
 			u.setLoaded = true
 			u.setSaveBtn.Enable()
 			u.setResult.SetText("已读取服务端当前配置")
@@ -717,6 +720,7 @@ func (u *ui) saveSettings() {
 		"online_timeout_sec":  online,
 		"github_mirror":       strings.TrimSpace(u.setMirror.Text),
 		"update_auto_check":   u.setAutoChk.Checked,
+		"update_auto_apply":   u.setAutoApply.Checked,
 	}
 	go func() {
 		data, err := cli.postJSON("/admin/config", req)
@@ -978,13 +982,13 @@ func (u *ui) build() fyne.CanvasObject {
 	u.verLabel = widget.NewLabel("")
 
 	verBtn := widget.NewButton("检查更新", func() { u.checkUpdate() })
-	updBtn := widget.NewButton("立即更新", func() {
+	updBtn := widget.NewButton("手动更新服务端", func() {
 		if strings.TrimSpace(u.tokenDev.Text) == "" {
 			u.verLabel.SetText("未配置 Token，无法触发更新")
 			return
 		}
-		dialog.NewConfirm("立即更新",
-			"将从 GitHub 下载最新版本并自动重启服务，期间服务会短暂中断。\n要继续吗？",
+		dialog.NewConfirm("手动更新服务端",
+			"将由服务端下载最新版本、替换自身二进制并重启，期间服务会短暂中断。\n要继续吗？",
 			func(ok bool) {
 				if ok {
 					go u.doUpdate()
@@ -998,8 +1002,12 @@ func (u *ui) build() fyne.CanvasObject {
 		container.NewBorder(nil, nil, widget.NewLabel("Token"), copyToken, u.tokenDev),
 		saveBtn,
 	))
+	updateNote := widget.NewLabel("手动更新：点「手动更新服务端」由服务端下载新版本并重启。「自动更新」开关在\"设置\"页，打开后服务端发现新版本会自动下载并重启。\n注意：deb 安装时 /usr 只读（systemd ProtectSystem=strict），自更新会被拒绝，这种装法请用 apt 升级 deb；install.sh 装到 /opt/mugshot 的不受影响。")
+	updateNote.Wrapping = fyne.TextWrapWord
+	updateNote.TextStyle = fyne.TextStyle{Italic: true}
 	maintCard := widget.NewCard("更新", "", container.NewVBox(
 		container.NewHBox(verBtn, updBtn),
+		updateNote,
 		u.verLabel,
 		u.ctlResult,
 	))
@@ -1022,6 +1030,7 @@ func (u *ui) build() fyne.CanvasObject {
 	u.setMirror = widget.NewEntry()
 	u.setMirror.SetPlaceHolder("https://ghfast.top（可留空）")
 	u.setAutoChk = widget.NewCheck("启动时自动检查更新", nil)
+	u.setAutoApply = widget.NewCheck("发现新版本后自动下载并重启服务（自动更新）", nil)
 
 	form := widget.NewForm()
 	form.Append("监听地址", u.setListen)
@@ -1031,6 +1040,7 @@ func (u *ui) build() fyne.CanvasObject {
 	form.Append("离线判定（秒）", u.setOnline)
 	form.Append("下载镜像", u.setMirror)
 	form.Append("", u.setAutoChk)
+	form.Append("", u.setAutoApply)
 
 	genTokBtn := widget.NewButton("生成新 Token", func() {
 		u.rotateToken()
@@ -1429,7 +1439,7 @@ func (u *ui) checkUpdate() {
 		}
 		fyne.Do(func() {
 			if v.Update {
-				u.verLabel.SetText(fmt.Sprintf("当前 %s，最新发布 %s，点击\"立即更新\"升级", v.Version, v.Latest))
+				u.verLabel.SetText(fmt.Sprintf("当前 %s，最新发布 %s，点击\"手动更新服务端\"升级", v.Version, v.Latest))
 			} else {
 				u.verLabel.SetText(fmt.Sprintf("当前 %s 已是最新", v.Version))
 			}

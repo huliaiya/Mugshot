@@ -30,6 +30,8 @@ class MugshotHook : IXposedHookLoadPackage {
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != SYSTEM_PACKAGE) return
+        // 模块被框架加载即视为"已挂载"，先把状态写进系统属性，App 里可以读到
+        publishStatus(0)
         val clazz = findAppOpsService(lpparam.classLoader)
         if (clazz == null) {
             XposedBridge.log("$TAG 未找到 AppOpsService，当前系统版本可能不支持")
@@ -53,7 +55,25 @@ class MugshotHook : IXposedHookLoadPackage {
                 XposedBridge.log("$TAG Hook $name 失败：${t.message}")
             }
         }
+        publishStatus(hooked)
         XposedBridge.log("$TAG 使用情况权限 Hook 已安装（$hooked 项，作用域=系统）")
+    }
+
+    /**
+     * 把模块状态写进系统属性（persist.* 任何应用都可读），供 App 首页展示
+     * "已挂载 / 已生效"、Xposed API 版本与挂载的 Hook 项数。
+     */
+    private fun publishStatus(hooked: Int) {
+        try {
+            val sp = XposedHelpers.findClass("android.os.SystemProperties", javaClass.classLoader)
+            val set = XposedHelpers.findMethodExact(sp, "set", String::class.java, String::class.java)
+            set.invoke(null, "persist.mugshot.lsp.active", "1")
+            set.invoke(null, "persist.mugshot.lsp.hooks", hooked.toString())
+            set.invoke(null, "persist.mugshot.lsp.version", XposedBridge.getXposedVersion().toString())
+            set.invoke(null, "persist.mugshot.lsp.time", System.currentTimeMillis().toString())
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG 写入状态属性失败：${t.message}")
+        }
     }
 
     /** Android 10 起在 com.android.server.appop，更早版本在 com.android.server 下 */

@@ -292,6 +292,7 @@ type configPatch struct {
 	OnlineTimeoutSec *int    `json:"online_timeout_sec"`
 	GithubMirror     *string `json:"github_mirror"`
 	UpdateAutoCheck  *bool   `json:"update_auto_check"`
+	UpdateAutoApply  *bool   `json:"update_auto_apply"`
 }
 
 // handleSetConfig 校验并应用 GUI 提交的设置，全部热生效（监听地址换端口无需重启），
@@ -406,6 +407,9 @@ func (a *API) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		if p.UpdateAutoCheck != nil {
 			c.UpdateAutoCheck = *p.UpdateAutoCheck
 		}
+		if p.UpdateAutoApply != nil {
+			c.UpdateAutoApply = *p.UpdateAutoApply
+		}
 	})
 
 	log.Printf("[api] 设置已更新 ip=%s listen=%v listen_changed=%v token_rotated=%v",
@@ -455,6 +459,9 @@ func (a *API) persistConfig(p configPatch, rotated *bool) error {
 	}
 	if p.UpdateAutoCheck != nil {
 		m["update_auto_check"] = *p.UpdateAutoCheck
+	}
+	if p.UpdateAutoApply != nil {
+		m["update_auto_apply"] = *p.UpdateAutoApply
 	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

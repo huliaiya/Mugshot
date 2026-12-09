@@ -46,6 +46,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
     private lateinit var probeBtn: Button
     private lateinit var shizukuStatus: TextView
     private lateinit var shizukuBtn: Button
+    private lateinit var lspStatus: TextView
     private lateinit var watchSwitch: Switch
     private lateinit var watchTitle: TextView
     private lateinit var watchStatus: TextView
@@ -95,6 +96,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         shizukuStatus = view.findViewById(R.id.shizuku_status)
         shizukuBtn = view.findViewById(R.id.btn_shizuku)
         shizukuBtn.setOnClickListener { onShizukuClicked() }
+        lspStatus = view.findViewById(R.id.lsp_status)
 
         watchSwitch = view.findViewById(R.id.watch_switch)
         watchTitle = view.findViewById(R.id.watch_title)
@@ -147,6 +149,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         super.onResume()
         refreshPermPanel()
         refreshShizuku()
+        refreshLsp()
         refreshProbeState()
         ReportService.removeListener(this)
         if (ReportService.isRunning) {
@@ -307,6 +310,13 @@ class HomeFragment : Fragment(), WsClient.Listener {
                 shizukuBtn.isEnabled = installed
             }
         }
+    }
+
+    /** 刷新 LSPosed 模块状态：已挂载 / 已生效 / 未挂载，以及框架与 API 版本。 */
+    private fun refreshLsp() {
+        if (view == null) return
+        val ctx = requireContext().applicationContext
+        lspStatus.text = LspStatus.describe(LspStatus.read(ctx))
     }
 
     private fun onShizukuClicked() {
