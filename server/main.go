@@ -9,6 +9,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -40,6 +41,8 @@ func main() {
 	flag.Parse()
 
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
+	// 日志同时写进内存环形缓冲，供管理端 App 的"运行日志"页读取
+	log.SetOutput(io.MultiWriter(os.Stderr, logBuffer))
 
 	// 配置管理子命令面向 SSH/无桌面环境，输出保持干净，不混入启动日志
 	if *printConfig || len(sets) > 0 {
@@ -80,7 +83,8 @@ func main() {
 	mux := http.NewServeMux()
 	api.Register(mux)
 	hub.RegisterRoutes(mux)
-	registerWebUI(mux)
+	// 网页管理面板默认关闭：管理只走 Mugshot 管理端 App 与桌面 GUI
+	registerWebUI(mux, cfg.GetWebUIEnabled())
 
 	// 监听器支持运行期换端口：设置页改监听地址后热生效，无需重启进程。
 	// withCORS 让 Web 面板存为本地文件时也能跨域连远程服务器。
@@ -100,7 +104,8 @@ func main() {
 	// sd_notify READY (no-op when not running under systemd with NotifyAccess)
 	sdNotify("READY=1")
 
-	log.Printf("[http] 开始监听 %s（Web 面板: /ui/，设备 WS: /ws/device，插件 WS: /ws/plugin，API: /health /devices /status）", cfg.GetListen())
+	log.Printf("[http] 开始监听 %s（管理端 App API: /health /devices /status /admin/*，设备 WS: /ws/device，插件 WS: /ws/plugin，Web 面板: %s）",
+		cfg.GetListen(), webUIState(cfg.GetWebUIEnabled()))
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
@@ -144,6 +149,14 @@ func runUpdateCLI(cfg *Config, apply bool) {
 
 func goVersion() string {
 	return strings.TrimPrefix(runtime.Version(), "go")
+}
+
+// webUIState 用于启动日志：说明 Web 面板是否对外提供。
+func webUIState(enabled bool) string {
+	if enabled {
+		return "/ui/ 已启用"
+	}
+	return "已停用（webui_enabled=false）"
 }
 
 // uptimeSec returns server uptime in seconds (used by /health).

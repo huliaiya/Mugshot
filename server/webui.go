@@ -9,9 +9,20 @@ import (
 var webUIIndex []byte
 
 // registerWebUI 挂载毛玻璃风格的 Web 管理面板（Mugshot UI）到 /ui/，
-// 根路径自动跳转到面板。面板以令牌鉴权访问 /devices、/admin/config 等接口，
-// 支持远程查看设备状态与修改配置。
-func registerWebUI(mux *http.ServeMux) {
+// 根路径自动跳转到面板。面板以令牌鉴权访问 /devices、/admin/config 等接口。
+//
+// enabled=false（默认）时不暴露任何网页入口：管理只走 Mugshot 管理端 App 与桌面 GUI。
+func registerWebUI(mux *http.ServeMux, enabled bool) {
+	notFound := func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}
+	if !enabled {
+		mux.HandleFunc("/ui", notFound)
+		mux.HandleFunc("/ui/", notFound)
+		mux.HandleFunc("/", notFound)
+		return
+	}
+
 	// /ui → /ui/
 	mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)

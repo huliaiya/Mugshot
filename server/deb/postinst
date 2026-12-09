@@ -31,7 +31,8 @@ if [ ! -f /etc/mugshot/config.json ]; then
   "retention_days": 7,
   "online_timeout_sec": 120,
   "github_repo": "huliaiya/Mugshot",
-  "update_auto_check": true
+  "update_auto_check": true,
+  "webui_enabled": false
 }
 EOF
   chmod 600 /etc/mugshot/config.json

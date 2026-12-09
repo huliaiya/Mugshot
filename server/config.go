@@ -37,6 +37,10 @@ type Config struct {
 	GithubMirror     string `json:"github_mirror"`          // optional download mirror prefix, e.g. https://ghfast.top
 	UpdateAutoCheck  bool   `json:"update_auto_check"`      // check GitHub Releases at startup + daily
 	UpdateAutoApply  bool   `json:"update_auto_apply"`      // dangerous: auto self-update when newer release found
+	// WebUIEnabled 控制是否对外提供浏览器管理面板（/ui/）。
+	// 默认关闭：管理只走 Mugshot 管理端 App 与桌面 GUI，网页入口不再暴露。
+	// 需要时可在配置文件写 "webui_enabled": true 或设环境变量 MUGSHOT_WEBUI=1。
+	WebUIEnabled bool `json:"webui_enabled"`
 
 	path string `json:"-"` // resolved config file path (not serialized)
 
@@ -168,6 +172,13 @@ func (c *Config) PluginTokenValid(got string) bool {
 	return tokenEqual(got, c.Token) || tokenEqual(got, c.PluginToken)
 }
 
+// GetWebUIEnabled 返回是否对外提供浏览器管理面板。
+func (c *Config) GetWebUIEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.WebUIEnabled
+}
+
 func DefaultConfig() *Config {
 	return &Config{
 		Listen:           ":8080",
@@ -295,6 +306,7 @@ func applyEnv(cfg *Config) {
 	envInt("MUGSHOT_ONLINE_TIMEOUT_SEC", &cfg.OnlineTimeoutSec)
 	envBool("MUGSHOT_UPDATE_AUTO_CHECK", &cfg.UpdateAutoCheck)
 	envBool("MUGSHOT_UPDATE_AUTO_APPLY", &cfg.UpdateAutoApply)
+	envBool("MUGSHOT_WEBUI", &cfg.WebUIEnabled)
 }
 
 func randomToken() string {

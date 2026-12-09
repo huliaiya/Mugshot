@@ -63,7 +63,8 @@ if [[ ! -f "$INSTALL_DIR/config.json" ]]; then
   "retention_days": 7,
   "online_timeout_sec": 120,
   "github_repo": "${MUGSHOT_REPO:-huliaiya/Mugshot}",
-  "update_auto_check": true
+  "update_auto_check": true,
+  "webui_enabled": false
 }
 EOF
 fi

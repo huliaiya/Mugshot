@@ -1,0 +1,85 @@
+package com.mugshot.manager
+
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import android.widget.Toast
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 运行日志页：查看服务端本次运行以来的日志，下拉刷新 + 5 秒自动刷新。 */
+class LogFragment : Fragment() {
+
+    private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var hint: TextView
+    private lateinit var text: TextView
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            load(showSpinner = false)
+            handler.postDelayed(this, 5000)
+        }
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
+    ): View {
+        val v = inflater.inflate(R.layout.fragment_log, container, false)
+        swipe = v.findViewById(R.id.log_swipe)
+        hint = v.findViewById(R.id.log_hint)
+        text = v.findViewById(R.id.log_text)
+        swipe.setOnRefreshListener { load(showSpinner = true) }
+        return v
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        load(showSpinner = true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.postDelayed(tick, 5000)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(tick)
+    }
+
+    private fun load(showSpinner: Boolean) {
+        if (showSpinner) swipe.isRefreshing = true
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result: Any = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(Prefs.serverUrl, Prefs.token).logs(500)
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            if (view == null) return@launch
+            swipe.isRefreshing = false
+            when (result) {
+                is String -> {
+                    text.text = result.ifBlank { "暂无日志" }
+                    hint.text = "服务端本次运行以来的日志（最多 500 行），每 5 秒自动刷新"
+                }
+                is Exception -> {
+                    hint.text = "读取日志失败：${result.message}"
+                    if (showSpinner) {
+                        Toast.makeText(requireContext(), "读取日志失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+}

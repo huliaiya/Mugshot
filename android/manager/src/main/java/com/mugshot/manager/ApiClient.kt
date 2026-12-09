@@ -58,6 +58,9 @@ class ApiClient(baseUrl: String, private val token: String) {
 
     fun config(): ServerConfig = ServerConfig.from(call("/admin/config"))
 
+    /** GET /admin/logs：服务本次运行以来的运行日志文本。 */
+    fun logs(lines: Int = 500): String = call("/admin/logs?lines=$lines").optString("logs")
+
     /** 提交设置补丁，返回服务端 note（如"已保存并即时生效"）。 */
     fun saveConfig(patch: JSONObject): String =
         call("/admin/config", "POST", patch).optString("note", "已保存")

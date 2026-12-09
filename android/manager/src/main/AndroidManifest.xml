@@ -13,7 +13,7 @@
         android:theme="@style/Theme.MugshotManager"
         android:usesCleartextTraffic="true">
 
-        <!-- 主界面：设备 / 配置 / 关于 -->
+        <!-- 主界面：设备 / 日志 / 配置 / 关于 -->
         <activity
             android:name=".MainActivity"
             android:exported="false" />

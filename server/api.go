@@ -45,6 +45,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/update_check", a.requirePlugin(a.handleUpdateCheck))
 	mux.HandleFunc("/admin/update", a.requirePlugin(a.handleUpdate))
 	mux.HandleFunc("/admin/config", a.requirePlugin(a.handleAdminConfig))
+	mux.HandleFunc("/admin/logs", a.requirePlugin(a.handleAdminLogs))
 	mux.HandleFunc("/local/config", a.handleLocalConfig)
 	mux.HandleFunc("/api/v1/report", a.requireDevice(a.handleHTTPReport))
 }
@@ -262,6 +263,24 @@ func (a *API) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 	}
+}
+
+// handleAdminLogs 返回服务本次运行以来的日志（内存环形缓冲，最多 2000 行）。
+// 供管理端 App 查看运行日志；不依赖 journalctl 权限，容器环境同样可用。
+func (a *API) handleAdminLogs(w http.ResponseWriter, r *http.Request) {
+	lines := 500
+	if v := r.URL.Query().Get("lines"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 2000 {
+			lines = n
+		}
+	}
+	buf := logBuffer.Lines(lines)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"lines":      len(buf),
+		"logs":       strings.Join(buf, "\n"),
+		"uptime_sec": uptimeSec(),
+	})
 }
 
 // configPatch 用指针区分"未提交"与"提交了零值"。

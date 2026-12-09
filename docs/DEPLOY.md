@@ -10,9 +10,11 @@ Mugshot 由三部分组成：
 
 数据流：手机 App --(WebSocket / HTTP)--> mugshot-server <--(WebSocket / HTTP)-- Yunzai 插件。
 
-## Web 管理面板（Mugshot UI，毛玻璃风格）
+## Web 管理面板（Mugshot UI，默认停用）
 
-服务端内置了一个单文件 Web 管理面板，启动后直接用浏览器打开即可，无需额外安装：
+服务端内置了一个单文件 Web 管理面板，但**默认不对外提供**：管理只走「Mugshot 管理」App 与服务器桌面上的「Mugshot 服务端」图形界面，浏览器入口不再暴露。
+
+需要时可在 `config.json` 写 `"webui_enabled": true`（或设环境变量 `MUGSHOT_WEBUI=1`）后重启服务，再：
 
 - **本机**：打开 `http://127.0.0.1:8080/ui/`（或根路径 `/`，会自动跳转到 `/ui/`），同机会话自动免授权读取 Token 并直连
 - **远程**：在任意设备的浏览器打开 `http://<服务器地址>:8080/ui/`，在连接页填入服务器地址与 `config.json` 里的 Token 即可

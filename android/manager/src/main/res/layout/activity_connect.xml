@@ -10,6 +10,7 @@
         android:background="@drawable/bg_glass_backdrop" />
 
     <ScrollView
+        android:id="@+id/content_root"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:fillViewport="true">
@@ -112,7 +113,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="20dp"
                 android:lineSpacingMultiplier="1.4"
-                android:text="提示：在服务器本机用浏览器打开 http://127.0.0.1:8080/ui/ 可自动获取 Token；或查看服务器 /etc/mugshot/config.json 里的 token 字段。地址可填 IP:端口，也可以直接粘贴管理页链接（…/ui/）。"
+                android:text="提示：Token 可在服务器 /etc/mugshot/config.json 的 token 字段查看，或在服务器桌面打开「Mugshot 服务端」图形界面复制。地址可填 IP:端口。"
                 android:textColor="@color/text_sub"
                 android:textSize="12sp" />
         </LinearLayout>

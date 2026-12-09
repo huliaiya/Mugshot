@@ -19,8 +19,10 @@ class ConnectActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GlassUi.applyEdgeToEdge(window)
         setContentView(R.layout.activity_connect)
         GlassUi.applyBackdropBlur(findViewById(R.id.backdrop))
+        GlassUi.applyContentInsets(findViewById(R.id.content_root))
 
         val forceEdit = intent.getBooleanExtra("force_edit", false)
         if (Prefs.isConfigured() && !forceEdit) {
