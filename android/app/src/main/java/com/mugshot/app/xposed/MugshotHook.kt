@@ -22,6 +22,7 @@ class MugshotHook : IXposedHookLoadPackage {
     companion object {
         private const val SYSTEM_PACKAGE = "android"
         private const val OP_GET_USAGE_STATS = 43 // AppOpsManager.OP_GET_USAGE_STATS（AOSP 固定值）
+        private const val OPSTR_GET_USAGE_STATS = "android:get_usage_stats"
         private const val MODE_ALLOWED = 0        // AppOpsManager.MODE_ALLOWED
         private const val APP_ID = "com.Mugshot.huli"
         private const val TAG = "[Mugshot]"
@@ -42,8 +43,9 @@ class MugshotHook : IXposedHookLoadPackage {
             }
         }
         var hooked = 0
-        // checkOperation 覆盖 hasUsageAccess 的查询；noteOperation 覆盖系统内部的 appop 校验
-        for (name in arrayOf("checkOperation", "noteOperation")) {
+        // checkOperation 覆盖 hasUsageAccess 的查询；noteOperation 覆盖系统内部的 appop 校验；
+        // checkOperationRaw 是部分 ROM 的内部实现，同样要放行
+        for (name in arrayOf("checkOperation", "checkOperationRaw", "noteOperation")) {
             try {
                 XposedBridge.hookAllMethods(clazz, name, callback)
                 hooked++
@@ -70,11 +72,16 @@ class MugshotHook : IXposedHookLoadPackage {
         return null
     }
 
-    /** args = [op: Int, uid: Int, packageName: String?, ...] */
+    /** args = [op: Int 或 String, uid: Int, packageName: String?, ...] */
     private fun shouldAllow(service: Any?, args: Array<out Any?>?): Boolean {
         if (args == null || args.size < 3) return false
-        val op = args[0] as? Int ?: return false
-        if (op != OP_GET_USAGE_STATS) return false
+        val op = args[0]
+        val isUsageOp = when (op) {
+            is Int -> op == OP_GET_USAGE_STATS
+            is String -> op == OPSTR_GET_USAGE_STATS
+            else -> false
+        }
+        if (!isUsageOp) return false
         val uid = args[1] as? Int ?: return false
         val pkg = args[2] as? String
         if (pkg != null) return isMugshot(pkg)

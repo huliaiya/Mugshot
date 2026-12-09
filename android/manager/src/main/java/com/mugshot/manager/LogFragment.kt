@@ -74,9 +74,15 @@ class LogFragment : Fragment() {
                     hint.text = "服务端本次运行以来的日志（最多 500 行），每 5 秒自动刷新"
                 }
                 is Exception -> {
-                    hint.text = "读取日志失败：${result.message}"
+                    // 服务端还没升级时 /admin/logs 不存在，直接说清原因而不是甩一个 404
+                    val msg = if ((result as? ApiException)?.code == 404) {
+                        "服务端版本过旧：v1.2.26 之前没有运行日志接口，请先升级服务端"
+                    } else {
+                        "读取日志失败：${result.message}"
+                    }
+                    hint.text = msg
                     if (showSpinner) {
-                        Toast.makeText(requireContext(), "读取日志失败", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             }

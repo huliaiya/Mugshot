@@ -67,10 +67,11 @@ func payloadSummary(p *ReportPayload) string {
 // trailing 24h window, in minutes. Stored with the device's latest report so
 // the plugin can render usage stats without waking the phone.
 type UsageApp struct {
-	Pkg   string `json:"pkg"`
-	App   string `json:"app"`
-	Min   int64  `json:"min"`
-	Count int64  `json:"count,omitempty"` // 24h 前台启动次数（ACTIVITY_RESUMED 计数）
+	Pkg        string `json:"pkg"`
+	App        string `json:"app"`
+	Min        int64  `json:"min"`
+	Count      int64  `json:"count,omitempty"`        // 24h 前台启动次数（ACTIVITY_RESUMED 计数）
+	LastUsedAt int64  `json:"last_used_at,omitempty"` // 该应用最后一次使用时间（毫秒）
 }
 
 // ForegroundAppInfo is one entry of foreground_apps: an app visible on screen
@@ -113,6 +114,10 @@ type ReportPayload struct {
 	ForegroundApps     []ForegroundAppInfo `json:"foreground_apps,omitempty"`     // multi-window visible apps, focused first
 	BackgroundApps     []ForegroundAppInfo `json:"background_apps,omitempty"`     // recently used, not on screen (top 5)
 	Usage24h           []UsageApp          `json:"usage_24h,omitempty"`           // per-app foreground time, trailing 24h, all apps
+	ForegroundSinceMs  int64               `json:"foreground_since_ms,omitempty"` // 当前前台应用进入前台的时间戳
+	ScreenOn24hMin     int64               `json:"screen_on_24h_min,omitempty"`   // 最近 24 小时亮屏时长（分钟）
+	UnlockCount24h     int64               `json:"unlock_count_24h,omitempty"`    // 最近 24 小时解锁次数
+	LaunchCount24h     int64               `json:"launch_count_24h,omitempty"`    // 最近 24 小时应用打开总次数
 	ScreenOn           bool                `json:"screen_on"`
 	BatteryLevel       int                 `json:"battery_level"`            // 0-100, -1 unknown
 	BatteryTempC       float64             `json:"battery_temp_c,omitempty"` // battery temperature, celsius

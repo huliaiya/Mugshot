@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底部导航条：整条同一底色（不透明），顶部 1dp 分隔线与内容区分隔。
+     之前用半透明底色 + 默认阴影，背景渐变透上来会在导航条内部形成深浅两层。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/nav_divider" />
+        </shape>
+    </item>
+    <item android:top="1dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/nav_bg" />
+        </shape>
+    </item>
+</layer-list>

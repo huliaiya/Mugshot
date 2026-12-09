@@ -32,7 +32,7 @@ object StatusCollector {
         val foregroundApp: String,
         val foregroundPackage: String,
         val foregroundApps: List<Pair<String, String>>, // 分屏/小窗等同时可见的应用，焦点在前，最多 5 个
-        val foregroundActivity: String,                 // 焦点 Activity（package/class），Shizuku 授权时可得
+        val foregroundActivity: String,                 // 焦点 Activity（package/class），Shizuku 授权或事件流可得
         val backgroundApps: List<Pair<String, String>>, // 最近 30 分钟内用过、当前不在前台的运行中应用，最多 5 个
         val batteryLevel: Int,
         val batteryStatus: String,   // charging | full | discharging | unknown
@@ -44,10 +44,34 @@ object StatusCollector {
         val deviceModel: String,
         val appVersion: String,
         val usage24h: List<UsageEntry> = emptyList(), // 最近 24 小时各应用前台时长（top 8，30 秒缓存）
+        val foregroundSinceMs: Long = 0L,             // 当前前台应用最近一次进入前台的时间戳，0 表示未知
+        val screenOn24hMin: Long = 0L,                // 最近 24 小时亮屏时长（分钟）
+        val unlockCount24h: Long = 0L,                // 最近 24 小时解锁次数
+        val launchCount24h: Long = 0L,                // 最近 24 小时应用打开总次数
     )
 
-    /** 24 小时使用条目：包名、应用名、前台分钟数、打开次数（ACTIVITY_RESUMED 计数） */
-    data class UsageEntry(val pkg: String, val app: String, val min: Long, val count: Long = 0)
+    /** 24 小时使用条目：包名、应用名、前台分钟数、打开次数（ACTIVITY_RESUMED 计数）、最后使用时间 */
+    data class UsageEntry(
+        val pkg: String,
+        val app: String,
+        val min: Long,
+        val count: Long = 0,
+        val lastUsedAt: Long = 0L,
+    )
+
+    /**
+     * 24 小时事件流一次遍历得到的统计（30 分钟缓存）。
+     * 事件流可能有上万条，合并成一次查询既省 CPU 也避免多次跨进程读库。
+     */
+    private data class EventStats(
+        val launches: Map<String, Long> = emptyMap(),   // 包名 -> 打开次数（换应用才算一次）
+        val lastResumeAt: Map<String, Long> = emptyMap(), // 包名 -> 最后一次进入前台时间
+        val screenOnMs: Long = 0L,                        // 亮屏累计时长
+        val unlockCount: Long = 0L,                       // 解锁次数
+        val lastFgPkg: String = "",                       // 最后一次进入前台的包名
+        val lastFgClass: String = "",                     // 对应的 Activity 类名
+        val lastFgAt: Long = 0L,                          // 进入前台的时间戳
+    )
 
     /**
      * 采集不到的字段及原因（供日志/界面提示）。空表示所有字段都能采集到。
@@ -103,17 +127,20 @@ object StatusCollector {
         } else {
             emptyList()
         }
+        val stats = eventStats(ctx)
 
         return Snapshot(
             screenOn = screenOn,
             foregroundApp = fg.first,
             foregroundPackage = fg.second,
             foregroundApps = fgApps,
-            // 息屏时没有“焦点窗口”，省掉一次 dumpsys window（输出很大，CPU 开销明显）
-            foregroundActivity = if (screenOn && ShizukuHelper.hasPermission()) {
-                ShizukuHelper.windowSnapshot().focusActivity
-            } else {
-                ""
+            // 焦点页面：优先用 Shizuku 的 dumpsys window（最准），否则用事件流里最后一次
+            // ACTIVITY_RESUMED 自带的类名（API 29+，只需"使用情况访问权限"）
+            foregroundActivity = when {
+                !screenOn -> ""
+                ShizukuHelper.hasPermission() -> ShizukuHelper.windowSnapshot().focusActivity
+                stats.lastFgClass.isNotBlank() -> "${stats.lastFgPkg}/${stats.lastFgClass}"
+                else -> ""
             },
             backgroundApps = bgApps,
             batteryLevel = battery.level,
@@ -126,53 +153,94 @@ object StatusCollector {
             deviceModel = Build.MODEL ?: "",
             appVersion = appVersion(ctx),
             usage24h = collectUsage24h(ctx, screenOn),
+            foregroundSinceMs = stats.lastResumeAt[fg.second] ?: 0L,
+            screenOn24hMin = stats.screenOnMs / 60_000L,
+            unlockCount24h = stats.unlockCount,
+            launchCount24h = stats.launches.values.sum(),
         )
     }
 
     /**
-     * 最近 24 小时各应用打开次数（ACTIVITY_RESUMED 事件计数）。
-     * 事件流一次 24 小时窗口可能有上万条，单独做 10 分钟缓存，
-     * 与 30 秒的时长缓存解耦；API 29 以下事件 getter 不可用，直接返回空。
+     * 24 小时事件流一次遍历统计：各应用打开次数、最后进入前台时间、亮屏时长、解锁次数，
+     * 以及最后一次进入前台的包名与 Activity 类名。
+     * 事件流一次 24 小时窗口可能有上万条，缓存 30 分钟；API 29 以下事件 getter 不可用，返回空统计。
      */
     @SuppressLint("WrongConstant")
-    private fun collectLaunchCounts(ctx: Context, now: Long): Map<String, Long> {
-        if (now - countCacheAt < COUNT_CACHE_MS) return countCache
-        countCacheAt = now
-        countCache = emptyMap()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return countCache
-        if (!hasUsageAccess(ctx)) return countCache
+    private fun eventStats(ctx: Context): EventStats {
+        val now = System.currentTimeMillis()
+        if (now - statsCacheAt < COUNT_CACHE_MS) return statsCache
+        statsCacheAt = now
+        statsCache = EventStats()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return statsCache
+        if (!hasUsageAccess(ctx)) return statsCache
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return countCache
+            ?: return statsCache
         val events = try {
             usm.queryEvents(now - 24 * 60 * 60_000L, now)
         } catch (_: Exception) {
             null
-        } ?: return countCache
-        val counts = HashMap<String, Long>()
-        val ev = UsageEvents.Event()
+        } ?: return statsCache
+
+        val launches = HashMap<String, Long>()
+        val lastResume = HashMap<String, Long>()
+        var screenOnMs = 0L
+        var screenOnAt = 0L
+        var unlocks = 0L
+        var lastFgPkg = ""
+        var lastFgClass = ""
+        var lastFgAt = 0L
         var lastResumed = ""
+        val ev = UsageEvents.Event()
         try {
             while (events.hasNextEvent()) {
                 events.getNextEvent(ev)
+                val type = ev.eventType
                 val p = ev.packageName
-                if (p.isNullOrBlank()) continue
-                // 同一应用内切换 Activity 也会产生 RESUMED，只有"换了应用"才算一次打开
-                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && p != lastResumed) {
-                    counts[p] = (counts[p] ?: 0L) + 1
-                    lastResumed = p
+                if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    if (!p.isNullOrBlank()) {
+                        lastResume[p] = ev.timeStamp
+                        lastFgPkg = p
+                        lastFgClass = ev.className ?: ""
+                        lastFgAt = ev.timeStamp
+                        // 同一应用内切换 Activity 也会产生 RESUMED，只有"换了应用"才算一次打开
+                        if (p != lastResumed) {
+                            launches[p] = (launches[p] ?: 0L) + 1
+                            lastResumed = p
+                        }
+                    }
+                } else if (type == UsageEvents.Event.SCREEN_INTERACTIVE) {
+                    if (screenOnAt == 0L) screenOnAt = ev.timeStamp
+                } else if (type == UsageEvents.Event.SCREEN_NON_INTERACTIVE) {
+                    if (screenOnAt > 0L) {
+                        screenOnMs += (ev.timeStamp - screenOnAt).coerceAtLeast(0L)
+                        screenOnAt = 0L
+                    }
+                } else if (type == UsageEvents.Event.KEYGUARD_HIDDEN) {
+                    unlocks++
                 }
             }
         } catch (_: Exception) {
             // 个别 ROM 的事件流会在中途抛异常，返回已统计部分
         }
-        countCache = counts
-        return counts
+        // 至今仍亮屏：把最后一段算到当前时刻
+        if (screenOnAt > 0L) screenOnMs += (now - screenOnAt).coerceAtLeast(0L)
+
+        statsCache = EventStats(
+            launches = launches,
+            lastResumeAt = lastResume,
+            screenOnMs = screenOnMs,
+            unlockCount = unlocks,
+            lastFgPkg = lastFgPkg,
+            lastFgClass = lastFgClass,
+            lastFgAt = lastFgAt,
+        )
+        return statsCache
     }
 
     private var usageCache: List<UsageEntry> = emptyList()
     private var usageCacheAt = 0L
-    private var countCache: Map<String, Long> = emptyMap()
-    private var countCacheAt = 0L
+    private var statsCache = EventStats()
+    private var statsCacheAt = 0L
 
     /**
      * 最近 24 小时各应用前台使用时长（全部有使用时长的应用，按时长倒序）。
@@ -195,13 +263,13 @@ object StatusCollector {
         if (!hasUsageAccess(ctx)) return usageCache
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
             ?: return usageCache
-        val stats = try {
+        val usage = try {
             usm.queryAndAggregateUsageStats(now - 24 * 60 * 60_000L, now)
         } catch (_: Exception) {
             null
         } ?: return usageCache
-        val counts = collectLaunchCounts(ctx, now)
-        usageCache = stats.values
+        val stats = eventStats(ctx)
+        usageCache = usage.values
             .asSequence()
             .filter { it.totalTimeInForeground > 0 }
             .map {
@@ -209,7 +277,8 @@ object StatusCollector {
                     it.packageName,
                     appLabel(ctx, it.packageName).ifBlank { it.packageName },
                     it.totalTimeInForeground / 60_000L,
-                    counts[it.packageName] ?: 0L,
+                    stats.launches[it.packageName] ?: 0L,
+                    it.lastTimeUsed,
                 )
             }
             .filter { it.min > 0 }

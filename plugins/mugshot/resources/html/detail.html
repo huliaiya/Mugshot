@@ -82,6 +82,9 @@
     <div class="row"><span class="k">电池 / 充电</span><span class="v">{{ battery_text }} · {{ charging }}</span></div>
     <div class="row"><span class="k">电池温度</span><span class="v">{{ temp_text }}</span></div>
     <div class="row"><span class="k">后台应用</span><span class="v">{{ background_text || "-" }}</span></div>
+    {{ if usage_detail_text }}
+    <div class="row"><span class="k">24h 使用</span><span class="v">{{ usage_detail_text }}</span></div>
+    {{ /if }}
   </div>
   {{ /if }}
 

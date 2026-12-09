@@ -23,4 +23,8 @@
     <color name="glass_fill">#BFFFFFFF</color>
     <color name="glass_stroke">#80FFFFFF</color>
     <color name="glass_nav">#D9FFFFFF</color>
+
+    <!-- 底部导航条：不透明底色 + 顶部分隔线，避免透出背景渐变造成"上下两层"色差 -->
+    <color name="nav_bg">#FAFBFD</color>
+    <color name="nav_divider">#E1E6EF</color>
 </resources>

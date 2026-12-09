@@ -239,7 +239,28 @@ export function basicView(p) {
     background_text: backgroundApps(payload).join("、"),
     foreground_pkg: payload.foreground_package || "",
     activity_text: payload.foreground_activity || "-",
+    usage_detail_text: usageDetailText(payload),
   }
+}
+
+/**
+ * 24 小时使用概况：亮屏时长 / 解锁次数 / 应用打开次数 / 当前应用已用时长。
+ * 旧版 App 不带这些字段，返回空串（详情卡不显示该行）。
+ */
+function usageDetailText(payload) {
+  const parts = []
+  const screen = Number(payload.screen_on_24h_min)
+  if (screen > 0) parts.push(`亮屏 ${formatMinutes(screen)}`)
+  const unlock = Number(payload.unlock_count_24h)
+  if (unlock > 0) parts.push(`解锁 ${unlock} 次`)
+  const launch = Number(payload.launch_count_24h)
+  if (launch > 0) parts.push(`打开应用 ${launch} 次`)
+  const since = Number(payload.foreground_since_ms)
+  if (since > 0) {
+    const min = Math.max(0, Math.round((Date.now() - since) / 60000))
+    parts.push(`当前应用已用 ${formatMinutes(min)}`)
+  }
+  return parts.join(" · ")
 }
 
 /** /status 响应 -> status.html / detail.html 渲染数据 */

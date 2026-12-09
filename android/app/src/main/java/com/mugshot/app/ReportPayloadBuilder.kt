@@ -26,11 +26,17 @@ object ReportPayloadBuilder {
                         .put("pkg", u.pkg)
                         .put("app", u.app)
                         .put("min", u.min)
-                        .put("count", u.count),
+                        .put("count", u.count)
+                        .put("last_used_at", u.lastUsedAt),
                 )
             }
             put("usage_24h", usageArr)
         }
+        // 更详细的使用信息：当前前台应用已在前台多久、24 小时亮屏时长、解锁次数、打开总次数
+        if (s.foregroundSinceMs > 0) put("foreground_since_ms", s.foregroundSinceMs)
+        if (s.screenOn24hMin > 0) put("screen_on_24h_min", s.screenOn24hMin)
+        if (s.unlockCount24h > 0) put("unlock_count_24h", s.unlockCount24h)
+        if (s.launchCount24h > 0) put("launch_count_24h", s.launchCount24h)
         if (s.foregroundActivity.isNotBlank()) put("foreground_activity", s.foregroundActivity)
         if (s.backgroundApps.isNotEmpty()) {
             val bgArr = JSONArray()
