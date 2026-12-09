@@ -28,6 +28,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
@@ -200,6 +201,13 @@ const tabRunLog = "运行日志"
 const tabAccess = "接入信息"
 const tabSettings = "设置"
 
+// 运行日志页的三种视图：本次运行 / 最近 24 小时 / 一键安装日志。
+const (
+	logModeRestart = "restart"
+	logMode24h     = "24h"
+	logModeInstall = "install"
+)
+
 type ui struct {
 	win        fyne.Window
 	statusDot  *widget.RichText
@@ -221,9 +229,25 @@ type ui struct {
 	tabs       *container.AppTabs
 
 	// 本机服务端缺失时的一键安装入口
-	installBox  *fyne.Container
-	installHint *widget.Label
-	installBtn  *widget.Button
+	installBox   *fyne.Container
+	installHint  *widget.Label
+	installBtn   *widget.Button
+	installBusy  atomic.Bool
+	installOffer string
+
+	// 窗口控制条（部分桌面环境标题栏只有关闭按钮）
+	winHint *widget.Label
+	trayBtn *widget.Button
+
+	// 概览页的结果提示：服务启停与设备操作的结果必须显示在触发它的页面上，
+	// 否则用户点了按钮却看不到反馈。
+	svcResult *widget.Label
+	devResult *widget.Label
+
+	// 一键安装日志：安装过程逐条记录，可在"运行日志"页查看
+	installLogBtn  *widget.Button
+	installLogMu   sync.Mutex
+	installLogText string
 
 	// 设置页控件
 	setListen    *widget.Entry
@@ -291,7 +315,7 @@ func main() {
 	}
 	u.cli = u.newClient()
 
-	w := a.NewWindow("Mugshot 服务端")
+	w := a.NewWindow(windowTitle)
 	w.Resize(fyne.NewSize(620, 720))
 	u.win = w
 	w.SetContent(u.build())
@@ -321,6 +345,10 @@ func main() {
 	// 有系统托盘时：关闭窗口只隐藏，进程继续在后台运行，真正退出走托盘菜单；
 	// 不支持托盘的环境（如无桌面会话）退回"关窗即退出"，避免窗口消失后无从恢复。
 	trayOn := u.setupTray(a, w)
+	if u.trayBtn != nil && !trayOn {
+		// 没有托盘时隐藏窗口就没有入口再打开，直接禁用该按钮
+		u.trayBtn.Disable()
+	}
 	if trayOn {
 		if u.trayHint != nil {
 			u.trayHint.SetText("托盘已启用：关闭窗口只隐藏，托盘菜单可显示窗口、重启/停止/启动服务。")
@@ -421,24 +449,30 @@ func (u *ui) controlService(action, label string) {
 	// Windows 没有 pkexec/systemctl，服务进程由 start-server.bat 管理
 	if runtime.GOOS == "windows" {
 		msg := "Windows 下请用 start-server.bat 启动或关闭 mugshot-server.exe（GUI 暂不托管服务进程）"
-		if u.ctlResult != nil {
-			u.ctlResult.SetText(msg)
+		if u.svcResult != nil {
+			u.svcResult.SetText(msg)
 		}
 		return
 	}
-	if u.ctlResult != nil {
-		u.ctlResult.SetText("正在" + label + "……（如弹出授权窗口请确认）")
+	// 结果提示必须出现在点击按钮的概览页，否则用户看不到反馈
+	setResult := func(msg string) {
+		if u.svcResult != nil {
+			u.svcResult.SetText(msg)
+		}
 	}
+	setResult("正在" + label + "……（如弹出授权窗口请确认）")
 	go func() {
-		out, err := exec.Command("pkexec", "systemctl", action, "mugshot-server").CombinedOutput()
+		args := []string{"systemctl", action, "mugshot-server"}
+		if os.Geteuid() != 0 {
+			args = append([]string{"pkexec"}, args...)
+		}
+		out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
 		msg := label + "完成"
 		if err != nil {
 			msg = label + "失败：" + strings.TrimSpace(string(out))
 		}
 		fyne.Do(func() {
-			if u.ctlResult != nil {
-				u.ctlResult.SetText(msg)
-			}
+			setResult(msg)
 			// 窗口可能收在托盘里，用系统通知告知结果
 			fyne.CurrentApp().SendNotification(fyne.NewNotification("Mugshot", msg))
 		})
@@ -807,15 +841,19 @@ func (u *ui) build() fyne.CanvasObject {
 	u.trayHint.Wrapping = fyne.TextWrapWord
 
 	// 本机服务端未安装时的一键安装入口：只下载了 GUI 的用户不必再手动找 deb
-	u.installHint = widget.NewLabel("检测到本机没有运行中的 mugshot-server：当前只装了管理界面，需要一并安装后台服务。")
+	u.installHint = widget.NewLabel(defaultInstallHint)
 	u.installHint.Wrapping = fyne.TextWrapWord
 	u.installBtn = widget.NewButton("一键安装本机服务端", func() { u.installServer() })
 	u.installBox = container.NewVBox(u.installHint, u.installBtn)
 	u.installBox.Hide()
 
+	u.svcResult = widget.NewLabel("")
+	u.svcResult.Wrapping = fyne.TextWrapWord
+
 	statusCard := widget.NewCard("服务状态", "", container.NewVBox(
 		container.NewVBox(u.statusDot, u.statusLn),
 		container.NewHBox(svcBtn("重启服务", "restart"), svcBtn("停止服务", "stop"), svcBtn("启动服务", "start")),
+		u.svcResult,
 		u.installBox,
 		u.trayHint,
 	))
@@ -823,16 +861,25 @@ func (u *ui) build() fyne.CanvasObject {
 	u.devSummary = widget.NewLabel("设备：—")
 	u.devSummary.Wrapping = fyne.TextWrapWord
 	u.devList = container.NewVBox()
-	devicesCard := widget.NewCard("设备", "", container.NewVBox(u.devSummary, u.devList))
+	u.devResult = widget.NewLabel("")
+	u.devResult.Wrapping = fyne.TextWrapWord
+	devicesCard := widget.NewCard("设备", "", container.NewVBox(u.devSummary, u.devList, u.devResult))
 
 	overview := newDragScroll(container.NewVBox(statusCard, devicesCard))
 
 	// ---- 运行日志页（页内展示，切换到本页即加载最新） ----
-	u.logHint = widget.NewLabel("只看本次运行：显示服务最近一次启动以来的日志（最多 500 行，完整历史可用 journalctl 查看）；本页可见时每 5 秒自动刷新最新内容。")
+	u.logHint = widget.NewLabel(logHintRestart)
 	u.logHint.Wrapping = fyne.TextWrapWord
-	u.logMode = "restart"
+	u.logMode = logModeRestart
 	u.logModeBtn = widget.NewButton("查看最近 24 小时", u.toggleLogMode)
-	logRefresh := widget.NewButton("刷新", func() { u.refreshRunLog() })
+	logRefresh := widget.NewButton("刷新", func() {
+		if u.logMode == logModeInstall {
+			u.showInstallLogView()
+			return
+		}
+		u.refreshRunLog()
+	})
+	u.installLogBtn = widget.NewButton("查看安装日志", u.showInstallLogView)
 	u.logView = widget.NewMultiLineEntry()
 	u.logView.Wrapping = fyne.TextWrapBreak
 	u.logView.TextStyle = fyne.TextStyle{Monospace: true}
@@ -840,7 +887,8 @@ func (u *ui) build() fyne.CanvasObject {
 	u.logScroll = newDragScroll(u.logView)
 	logPage := container.NewBorder(
 		container.NewVBox(
-			widget.NewCard("运行日志", "", container.NewVBox(u.logHint, container.NewHBox(u.logModeBtn, logRefresh))),
+			widget.NewCard("运行日志", "", container.NewVBox(u.logHint,
+				container.NewHBox(u.logModeBtn, u.installLogBtn, logRefresh))),
 		),
 		nil, nil, nil,
 		u.logScroll,
@@ -985,7 +1033,59 @@ func (u *ui) build() fyne.CanvasObject {
 			u.refreshSettings()
 		}
 	}
-	return u.tabs
+
+	// ---- 窗口控制条 ----
+	// 部分桌面环境的标题栏只给一个关闭按钮，这里自带最小化 / 最大化 / 收进托盘，
+	// 保证任何环境下都能正常操作窗口。
+	u.winHint = widget.NewLabel("")
+	u.winHint.Wrapping = fyne.TextWrapWord
+	winBtns := container.NewHBox(
+		widget.NewButton("最小化", func() { u.windowAction("minimize") }),
+		widget.NewButton("最大化 / 还原", func() { u.windowAction("maximize") }),
+	)
+	u.trayBtn = widget.NewButton("收进托盘", func() {
+		if u.win != nil {
+			u.win.Hide()
+		}
+	})
+	if !windowControlsSupported() {
+		winBtns.Hide()
+		u.winHint.SetText("当前会话不支持窗口最小化 / 最大化，请使用系统标题栏。")
+	}
+	winBar := container.NewHBox(u.winHint, layout.NewSpacer(), winBtns, u.trayBtn)
+
+	return container.NewBorder(winBar, nil, nil, nil, u.tabs)
+}
+
+// windowAction 执行窗口控制动作，失败时在控制条上给出原因。
+func (u *ui) windowAction(kind string) {
+	var err error
+	switch kind {
+	case "minimize":
+		err = windowMinimize()
+	case "maximize":
+		err = windowToggleMaximize()
+	}
+	if err != nil && u.winHint != nil {
+		u.winHint.SetText(err.Error())
+		return
+	}
+	if u.winHint != nil && windowControlsSupported() {
+		u.winHint.SetText("")
+	}
+}
+
+// selectTab 切换到指定标签页（界面线程调用）。
+func (u *ui) selectTab(name string) {
+	if u.tabs == nil {
+		return
+	}
+	for _, it := range u.tabs.Items {
+		if it.Text == name {
+			u.tabs.Select(it)
+			return
+		}
+	}
 }
 
 // 轮询节奏：在线时保持较快的刷新（2s 状态 / 3s 设备），
@@ -1074,7 +1174,7 @@ func (u *ui) refreshHealth() {
 			u.setDot(false)
 			u.statusLn.SetText(tx)
 			// 只有连本机才可能是"没装服务端"，远程地址连不上不该引导安装
-			u.showInstallOffer(u.localServerAbsent())
+			u.showInstallOffer(u.serverURLIsLocal())
 		})
 		return
 	}
@@ -1136,13 +1236,22 @@ func (u *ui) refreshDevices() {
 		return
 	}
 	fyne.Do(func() {
-		visible := 0
+		visible, hidden := 0, 0
 		for _, r := range rows {
-			if !r.Hidden {
-				visible++
+			if r.Hidden {
+				hidden++
+				continue
 			}
+			visible++
 		}
-		u.devSummary.SetText(fmt.Sprintf("共 %d 台设备", visible))
+		switch {
+		case len(rows) == 0:
+			u.devSummary.SetText("暂无设备：在手机上安装上报端 App，填入本机地址与 Token 后会自动出现在这里。")
+		case hidden > 0:
+			u.devSummary.SetText(fmt.Sprintf("共 %d 台设备（另有 %d 台已从列表移除）", visible, hidden))
+		default:
+			u.devSummary.SetText(fmt.Sprintf("共 %d 台设备", visible))
+		}
 		u.devList.Objects = nil
 		for _, r := range rows {
 			u.devList.Add(u.deviceRowWidget(r))
@@ -1200,12 +1309,17 @@ func (u *ui) deviceAction(r deviceRow, action string) {
 	body := map[string]string{"device": r.DeviceID, "action": action}
 	if _, err := cli.postJSON("/devices", body); err != nil {
 		fyne.Do(func() {
-			if u.ctlResult != nil {
-				u.ctlResult.SetText(fmt.Sprintf("设备操作失败：%v", err))
+			if u.devResult != nil {
+				u.devResult.SetText(fmt.Sprintf("设备操作失败：%v", err))
 			}
 		})
 		return
 	}
+	fyne.Do(func() {
+		if u.devResult != nil {
+			u.devResult.SetText("")
+		}
+	})
 	u.refreshDevices()
 }
 
@@ -1300,16 +1414,71 @@ func (u *ui) doUpdate() {
 	fyne.Do(func() { u.verLabel.SetText("等待服务重启超时，请稍后点击\"检查更新\"确认") })
 }
 
+// 三种日志视图的说明文案。
+const (
+	logHintRestart = "只看本次运行：显示服务最近一次启动以来的日志（最多 500 行，完整历史可用 journalctl 查看）；本页可见时每 5 秒自动刷新最新内容。"
+	logHint24h     = "最近 24 小时：跨重启查看历史日志（最多 500 行，完整历史可用 journalctl 查看；重启不清除日志文件）。"
+	logHintInstall = "一键安装日志：记录「一键安装本机服务端」每一步的输出；点其他按钮可切回服务日志。"
+)
+
+// setLogMode 切换日志视图并同步按钮与说明文案（界面线程调用）。
+func (u *ui) setLogMode(mode string) {
+	u.logMode = mode
+	switch mode {
+	case logMode24h:
+		u.logHint.SetText(logHint24h)
+		u.logModeBtn.SetText("只看本次运行")
+		u.installLogBtn.SetText("查看安装日志")
+	case logModeInstall:
+		u.logHint.SetText(logHintInstall)
+		u.logModeBtn.SetText("只看本次运行")
+		u.installLogBtn.SetText("正在查看安装日志")
+	default:
+		u.logHint.SetText(logHintRestart)
+		u.logModeBtn.SetText("查看最近 24 小时")
+		u.installLogBtn.SetText("查看安装日志")
+	}
+}
+
+// appendInstallLog 追加一行安装日志，并切到"运行日志"页的安装视图展示。
+func (u *ui) appendInstallLog(line string) {
+	stamped := time.Now().Format("15:04:05") + "  " + line
+	u.installLogMu.Lock()
+	if u.installLogText == "" {
+		u.installLogText = stamped
+	} else {
+		u.installLogText += "\n" + stamped
+	}
+	text := u.installLogText
+	u.installLogMu.Unlock()
+	fyne.Do(func() { u.applyInstallLog(text) })
+}
+
+// applyInstallLog 显示安装日志内容并跳到运行日志页（界面线程调用）。
+func (u *ui) applyInstallLog(text string) {
+	// 先切视图再选标签：OnSelected 会触发 refreshRunLog，安装视图下它会直接返回
+	u.setLogMode(logModeInstall)
+	u.applyRunLog(text)
+	u.selectTab(tabRunLog)
+}
+
+// showInstallLogView 手动切到安装日志视图。
+func (u *ui) showInstallLogView() {
+	u.installLogMu.Lock()
+	text := u.installLogText
+	u.installLogMu.Unlock()
+	if strings.TrimSpace(text) == "" {
+		text = "尚未执行过「一键安装本机服务端」"
+	}
+	u.applyInstallLog(text)
+}
+
 // toggleLogMode 在"只看本次运行"与"最近 24 小时"两种视图间切换。
 func (u *ui) toggleLogMode() {
-	if u.logMode == "restart" {
-		u.logMode = "24h"
-		u.logModeBtn.SetText("只看本次运行")
-		u.logHint.SetText("最近 24 小时：跨重启查看历史日志（最多 500 行，完整历史可用 journalctl 查看；重启不清除日志文件）。")
+	if u.logMode == logModeRestart {
+		u.setLogMode(logMode24h)
 	} else {
-		u.logMode = "restart"
-		u.logModeBtn.SetText("查看最近 24 小时")
-		u.logHint.SetText("只看本次运行：显示服务最近一次启动以来的日志；本页可见时每 5 秒自动刷新最新内容。")
+		u.setLogMode(logModeRestart)
 	}
 	u.setLogText("")
 	u.refreshRunLog()
@@ -1319,6 +1488,10 @@ func (u *ui) toggleLogMode() {
 // 同一时刻只允许一次读取在进行（logBusy），自动刷新撞上手动刷新时直接跳过，
 // 避免多次 journalctl 叠加拖慢界面。
 func (u *ui) refreshRunLog() {
+	// 安装视图展示的是本地安装过程，不读 journalctl
+	if u.logMode == logModeInstall {
+		return
+	}
 	if !u.logBusy.CompareAndSwap(false, true) {
 		return
 	}

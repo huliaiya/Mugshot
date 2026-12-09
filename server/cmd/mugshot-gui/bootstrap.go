@@ -24,6 +24,22 @@ import (
 
 const defaultGithubRepo = "huliaiya/Mugshot"
 
+// defaultInstallHint 服务端完全没装时的引导文案。
+const defaultInstallHint = "检测到本机没有运行中的 mugshot-server：当前只装了管理界面，需要一并安装后台服务。"
+
+// serverBinPaths 服务端二进制的常见安装位置（deb 装到 /usr/bin，install.sh 装到 /opt）。
+var serverBinPaths = []string{"/usr/bin/mugshot-server", "/opt/mugshot/mugshot-server"}
+
+// serverInstalled 判断本机是否已经装过服务端（用于区分"没装"与"装了但没运行"）。
+func serverInstalled() bool {
+	for _, p := range serverBinPaths {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 type ghAsset struct {
 	Name string `json:"name"`
 	URL  string `json:"browser_download_url"`
@@ -169,10 +185,18 @@ func (u *ui) setInstallState(hint string, enabled bool) {
 }
 
 // installServer 下载并安装本机服务端 deb，安装完成后由轮询自动恢复连接。
+// 全过程逐条写入安装日志，可在"运行日志"页查看。
 func (u *ui) installServer() {
+	if u.installBusy.Load() {
+		return
+	}
+	u.installBusy.Store(true)
 	u.setInstallState("正在查询最新版本……", false)
+	u.appendInstallLog("开始一键安装本机服务端")
 	go func() {
+		defer u.installBusy.Store(false)
 		report := func(hint string, enabled bool) {
+			u.appendInstallLog(hint)
 			fyne.Do(func() { u.setInstallState(hint, enabled) })
 		}
 		rel, err := latestReleaseAssets(defaultGithubRepo)
@@ -180,6 +204,7 @@ func (u *ui) installServer() {
 			report("获取版本信息失败："+err.Error()+"。可手动安装：sudo apt install ./mugshot-server_*_"+debArch()+".deb", true)
 			return
 		}
+		u.appendInstallLog("最新发布版本 " + rel.Tag)
 		want13 := distroIsDebian13()
 		asset, ok := pickServerDeb(rel.Assets, debArch(), want13)
 		if !ok {
@@ -193,10 +218,16 @@ func (u *ui) installServer() {
 			return
 		}
 		defer os.Remove(dest)
+		u.appendInstallLog("下载完成，校验通过")
 		report("正在安装（可能弹出授权窗口，请确认）……", false)
-		if _, err := installDeb(dest); err != nil {
+		out, err := installDeb(dest)
+		if err != nil {
+			u.appendInstallLog("apt 输出：\n" + lastLines(out, 20))
 			report(err.Error(), true)
 			return
+		}
+		if tail := lastLines(out, 8); tail != "" {
+			u.appendInstallLog("apt 输出：\n" + tail)
 		}
 		report("服务端已安装并启动，正在连接……", false)
 		u.online.Store(false)
@@ -213,20 +244,40 @@ func (u *ui) installServer() {
 	}()
 }
 
-// showInstallOffer 在本机服务端不可达时给出安装入口；非本机地址直接隐藏。
+// showInstallOffer 在本机服务端不可达时给出引导：没装就提供一键安装，
+// 已装但没运行就只提示点"启动服务"。安装进行中不覆盖当前提示，
+// 且只在状态变化时才改写文案，避免把安装失败的原因冲掉。
 func (u *ui) showInstallOffer(show bool) {
-	if u.installBox == nil {
+	if u.installBox == nil || u.installBusy.Load() {
 		return
 	}
+	state := ""
 	if show {
-		u.installBox.Show()
-	} else {
+		state = "install"
+		if serverInstalled() {
+			state = "installed"
+		}
+	}
+	if state == u.installOffer {
+		return
+	}
+	u.installOffer = state
+	switch state {
+	case "":
 		u.installBox.Hide()
+	case "installed":
+		u.installBox.Show()
+		u.installHint.SetText("本机服务端已安装但未在运行：请点\"启动服务\"；若启动失败，可到\"运行日志\"页查看原因。")
+		u.installBtn.Hide()
+	default:
+		u.installBox.Show()
+		u.installHint.SetText(defaultInstallHint)
+		u.installBtn.Show()
 	}
 }
 
-// localServerAbsent 判断当前配置的服务端地址是否指向本机。
-func (u *ui) localServerAbsent() bool {
+// serverURLIsLocal 判断当前配置的服务端地址是否指向本机。
+func (u *ui) serverURLIsLocal() bool {
 	host := ""
 	if pu, err := url.Parse(u.serverURL()); err == nil {
 		host = pu.Hostname()
