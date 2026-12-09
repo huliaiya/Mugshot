@@ -101,6 +101,37 @@ func (c *client) post(path string, needAuth bool) ([]byte, error) {
 	return c.do(http.MethodPost, path, needAuth)
 }
 
+// postSlow 用于耗时较长的接口（自更新要下载并校验二进制），单独放宽超时。
+func (c *client) postSlow(path string, timeout time.Duration) ([]byte, error) {
+	hc := &http.Client{Timeout: timeout}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(c.base, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if tok := c.token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.refresh != nil {
+		if newTok, rerr := c.refresh(); newTok != "" && rerr == nil {
+			c.setToken(newTok)
+			return c.postSlow(path, timeout)
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, httpError(resp.StatusCode, out)
+	}
+	return out, nil
+}
+
 // postJSON 发送 JSON 请求体并读取响应（鉴权同 do）。
 func (c *client) postJSON(path string, body any) ([]byte, error) {
 	data, err := json.Marshal(body)
@@ -1455,11 +1486,11 @@ func (u *ui) doUpdate() {
 	cli := u.client()
 	fyne.Do(func() { u.verLabel.SetText("正在请求更新……") })
 
-	data, err := cli.post("/admin/update", true)
+	data, err := cli.postSlow("/admin/update", 10*time.Minute)
 	if err != nil {
 		msg := err.Error()
-		if strings.Contains(msg, "无法自更新") || strings.Contains(msg, "不可写") {
-			fyne.Do(func() { u.verLabel.SetText("当前安装方式不支持自更新，改用 deb 升级……") })
+		if strings.Contains(msg, "自更新") || strings.Contains(msg, "不可写") || strings.Contains(msg, "无法自更新") {
+			fyne.Do(func() { u.verLabel.SetText("自更新不可用（" + msg + "），改用 deb 升级……") })
 			u.upgradeByDeb()
 			return
 		}

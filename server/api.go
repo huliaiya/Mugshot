@@ -827,15 +827,26 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": true, "from": version, "to": rel.Tag, "note": "正在后台下载并应用，进程将自动重启"})
+	// 同步下载 + 校验 + 替换：失败直接回报调用方，不再"先回成功再后台失败"
+	if err := SelfUpdate(a.cfg, rel); err != nil {
+		log.Printf("[update] 自更新失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":    false,
+			"error": "自更新失败：" + err.Error(),
+			"hint":  "可在桌面 GUI 点「手动更新服务端」改用 deb 升级（deb 文件名带版本，不受镜像缓存影响）",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"updated": true,
+		"from":    version,
+		"to":      rel.Tag,
+		"note":    "已下载并校验新版本二进制，进程将自动重启",
+	})
 	go func() {
 		time.Sleep(time.Second) // let the response flush
-		if err := SelfUpdate(a.cfg, rel); err != nil {
-			log.Printf("[update] 自更新失败: %v", err)
-			return
-		}
-		log.Printf("[update] 已更新到 %s，2 秒后退出，由 systemd Restart=always 拉起新版本", rel.Tag)
-		time.Sleep(2 * time.Second)
+		log.Printf("[update] 已更新到 %s，退出进程由 systemd Restart=always 拉起新版本", rel.Tag)
 		a.hub.Close()
 		a.store.Close()
 		osExit(0)

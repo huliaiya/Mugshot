@@ -242,11 +242,37 @@ func (u *ui) runDebInstall(action string) {
 			u.refreshHealth()
 			if u.online.Load() {
 				report("服务端已就绪", true)
+				u.verifyInstalledVersion(asset.Name)
 				return
 			}
 		}
 		report("已"+action+"，但服务仍未响应，请点\"启动服务\"或查看运行日志", true)
 	}()
+}
+
+// verifyInstalledVersion 校验装上的服务端是不是下载的那一版（按 deb 文件名里的构建哈希比对）。
+func (u *ui) verifyInstalledVersion(assetName string) {
+	parts := strings.Split(assetName, "_")
+	if len(parts) < 2 {
+		return
+	}
+	want := parts[1]
+	if want == "" {
+		return
+	}
+	data, err := u.client().get("/health", false)
+	if err != nil {
+		return
+	}
+	var h healthResp
+	if json.Unmarshal(data, &h) != nil || h.Version == "" {
+		return
+	}
+	if !strings.Contains(want, h.Version) {
+		u.appendInstallLog("⚠ 装上的服务端版本是 " + h.Version + "，与下载的 " + want + " 不一致")
+		return
+	}
+	u.appendInstallLog("已确认服务端版本 " + h.Version)
 }
 
 // showInstallOffer 在本机服务端不可达时给出引导：没装就提供一键安装，

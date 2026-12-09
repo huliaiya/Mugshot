@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -198,14 +200,22 @@ func pickAsset(rel *Release) (name, url string, size int64) {
 	if runtime.GOARCH == "amd64" {
 		arch = "amd64"
 	}
-	// prefer the raw single-file binary asset
+	// 优先带版本号的 tar.gz：裸二进制文件名固定（mugshot-server_linux_arm64），
+	// 走镜像站时很容易命中旧缓存，装上旧版本还以为更新成功
+	for _, a := range rel.Assets {
+		if strings.HasPrefix(a.Name, "mugshot-server") && strings.Contains(a.Name, "linux_"+arch) &&
+			strings.HasSuffix(a.Name, ".tar.gz") {
+			return a.Name, a.BrowserDownloadURL, a.Size
+		}
+	}
+	// 其次是固定文件名的裸二进制
 	for _, a := range rel.Assets {
 		if strings.Contains(a.Name, "linux_"+arch) && !strings.HasSuffix(a.Name, ".tar.gz") &&
 			!strings.HasSuffix(a.Name, ".zip") && strings.HasPrefix(a.Name, "mugshot-server") {
 			return a.Name, a.BrowserDownloadURL, a.Size
 		}
 	}
-	// then the tar.gz bundle
+	// 最后是任意 tar.gz 包
 	for _, a := range rel.Assets {
 		if strings.Contains(a.Name, "linux_"+arch) && strings.HasSuffix(a.Name, ".tar.gz") {
 			return a.Name, a.BrowserDownloadURL, a.Size
@@ -216,6 +226,29 @@ func pickAsset(rel *Release) (name, url string, size int64) {
 		return rel.assetNames[0], rel.downloadURL, 0
 	}
 	return "", "", 0
+}
+
+// verifyBinaryRelease 执行下载到的二进制 --version，确认它的发布版本就是期望的那一版。
+// 镜像站缓存旧文件、下载被截断或投毒时，这里会拦下来而不是把旧版换上去。
+func verifyBinaryRelease(path, wantTag string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("无法校验下载的二进制（%v）", err)
+	}
+	// 输出形如：[mugshot-server] version=dbff9cfc release=1.2.30 commit=dbff9cfc go=1.24
+	got := ""
+	for _, f := range strings.Fields(string(out)) {
+		if strings.HasPrefix(f, "release=") {
+			got = strings.TrimPrefix(f, "release=")
+		}
+	}
+	want := strings.TrimPrefix(strings.TrimSpace(wantTag), "v")
+	if got == "" || got != want {
+		return fmt.Errorf("下载到的版本是 %q，期望 %q（镜像站可能缓存了旧文件），请清空 github_mirror 后重试", got, want)
+	}
+	return nil
 }
 
 func applyMirror(cfg *Config, url string) string {
@@ -260,10 +293,17 @@ func SelfUpdate(cfg *Config, rel *Release) error {
 		osRemove(tmp)
 		return fmt.Errorf("下载内容异常（size=%d）", fileSizeOrZero(tmp))
 	}
-	if size > 0 && st.Size() != size {
-		log.Printf("[update] 提示：下载大小 %d 与 Release 声明 %d 不一致，继续应用（可能是镜像差异）", st.Size(), size)
+	// 只有单文件资产才能按声明大小校验；tar.gz 解包后大小本来就不一样
+	if !strings.HasSuffix(name, ".tar.gz") && size > 0 && st.Size() != size {
+		osRemove(tmp)
+		return fmt.Errorf("下载大小 %d 与 Release 声明的 %d 不一致（镜像站可能返回了旧文件），已放弃更新", st.Size(), size)
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {
+		osRemove(tmp)
+		return err
+	}
+	// 替换前实测二进制版本：装错版本比不更新更糟
+	if err := verifyBinaryRelease(tmp, rel.Tag); err != nil {
 		osRemove(tmp)
 		return err
 	}
