@@ -1592,12 +1592,20 @@ func (u *ui) refreshRunLog() {
 	go func() {
 		defer u.logBusy.Store(false)
 		text, err := serverLogs(mode)
+		state := serviceState()
 		fyne.Do(func() {
 			if err != nil {
 				text = "读取日志失败：" + err.Error() +
 					"\n\n提示：把当前用户加入日志组后无需授权即可查看：\n  sudo usermod -aG systemd-journal $USER\n然后注销重新登录。"
-			} else if strings.TrimSpace(text) == "" {
-				text = "暂无日志"
+			} else if logLooksEmpty(text) {
+				text = "没有读到日志。\n\n可能原因：\n" +
+					"1. 服务未启动或本次运行还没产生日志（可在概览页点\"启动服务\"）\n" +
+					"2. 当前用户没有 journal 读取权限：sudo usermod -aG systemd-journal $USER 后注销重登\n\n" +
+					"也可以切换到\"查看最近 24 小时\"。"
+			}
+			// 服务没在跑时把状态摆在最前面，避免"日志为空"让人一头雾水
+			if state != "" && state != "active" {
+				text = "⚠ 服务当前未在运行（systemctl is-active = " + state + "）\n\n" + text
 			}
 			u.applyRunLog(text)
 		})
@@ -1668,15 +1676,56 @@ func serviceStartSince() (string, bool) {
 // 无 GPU（软件渲染）设备上会造成明显卡顿，超长日志请用 journalctl 查看。
 const maxLogLines = 500
 
-// serverLogs 优先直接读 journal（用户在 systemd-journal/adm 组内即可），
-// 无权限时回退 pkexec 授权读取；两者都带超时，避免界面卡在授权等待。
+// logLooksEmpty 判断 journalctl 是否"什么都没读到"。
+// 普通用户没有 journal 权限时 journalctl 仍然成功退出，但内容是 "-- No entries --"，
+// 这时不能当成"真的没有日志"，要继续走提权读取。
+func logLooksEmpty(s string) bool {
+	t := strings.TrimSpace(s)
+	return t == "" || strings.Contains(t, "-- No entries --")
+}
+
+var (
+	journalPkMu   sync.Mutex
+	journalPkAt   time.Time
+	journalPkFail bool
+)
+
+// journalPkCooldown 提权读取失败后的冷却时间：日志页每 5 秒自动刷新，
+// 不做冷却的话没有权限时会反复弹授权窗口。
+const journalPkCooldown = 10 * time.Minute
+
+// pkexecJournal 提权读 journal；失败后进入冷却，冷却期内直接返回错误不再弹窗。
+func pkexecJournal(args []string) (string, error) {
+	journalPkMu.Lock()
+	if journalPkFail && time.Since(journalPkAt) < journalPkCooldown {
+		journalPkMu.Unlock()
+		return "", errors.New("没有 journal 读取权限（已冷却，稍后自动重试）")
+	}
+	journalPkMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "pkexec", append([]string{"journalctl"}, args...)...).Output()
+	journalPkMu.Lock()
+	journalPkAt = time.Now()
+	journalPkFail = err != nil
+	journalPkMu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("提权读取 journalctl 失败（%v）", err)
+	}
+	return string(out), nil
+}
+
+// serverLogs 优先直接读 journal（用户在 systemd-journal/adm 组内即可）。
+// 直接读不到内容时改用 pkexec 提权读一次（可能是没有 journal 权限，也可能确实没日志）；
+// 两者都带超时，避免界面卡在授权等待。
 // mode = "restart" 只取服务最近一次启动之后的日志；"24h" 取最近 24 小时。
 func serverLogs(mode string) (string, error) {
 	args := []string{"-u", "mugshot-server", "--no-pager", "-n", fmt.Sprint(maxLogLines)}
 	if mode == "restart" {
 		since, ok := serviceStartSince()
 		if !ok {
-			return "", errors.New("无法获取服务启动时间（systemctl 不可用？），可切换到\"最近 24 小时\"视图")
+			return "", errors.New("无法获取服务启动时间（服务可能未启动，或 systemctl 不可用），可切换到\"最近 24 小时\"视图")
 		}
 		args = append(args, "--since", since)
 	} else {
@@ -1685,15 +1734,13 @@ func serverLogs(mode string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if out, err := exec.CommandContext(ctx, "journalctl", args...).Output(); err == nil {
-		return string(out), nil
+		text := string(out)
+		// root 读到的空内容就是真的没日志；普通用户读到空多半是没权限，继续提权读
+		if !logLooksEmpty(text) || os.Geteuid() == 0 {
+			return text, nil
+		}
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel2()
-	out, err := exec.CommandContext(ctx2, "pkexec", append([]string{"journalctl"}, args...)...).Output()
-	if err != nil {
-		return "", fmt.Errorf("journalctl 不可用（%v）", err)
-	}
-	return string(out), nil
+	return pkexecJournal(args)
 }
 
 func fmtUptime(sec int64) string {

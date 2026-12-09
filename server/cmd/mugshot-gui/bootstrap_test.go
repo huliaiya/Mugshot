@@ -49,3 +49,13 @@ func TestLastLines(t *testing.T) {
 		t.Errorf("lastLines = %q", got)
 	}
 }
+
+func TestLogLooksEmpty(t *testing.T) {
+	// 普通用户没 journal 权限时 journalctl 成功退出但内容是 "-- No entries --"
+	if !logLooksEmpty("") || !logLooksEmpty("  \n") || !logLooksEmpty("-- No entries --\n") {
+		t.Errorf("空日志应判定为没读到内容")
+	}
+	if logLooksEmpty("12月 09 18:00:00 host mugshot-server[1]: [http] 开始监听 :8080") {
+		t.Errorf("有内容时不应判定为空")
+	}
+}
