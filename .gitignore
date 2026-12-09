@@ -32,3 +32,6 @@ server/cmd/mugshot-gui/mugshot-gui
 ci-artifacts/
 dist-win/
 mugshot-windows-*.zip
+
+# 用户上传的截图等附件（只读，不入库）
+.uploads/
