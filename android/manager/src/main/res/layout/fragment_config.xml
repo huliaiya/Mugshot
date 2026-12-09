@@ -18,12 +18,26 @@
             android:textSize="20sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/cfg_error"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:padding="12dp"
+            android:text="读取配置失败，点此重试"
+            android:textColor="@color/red"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <!-- 读取成功前隐藏：避免开关先显示默认的"关"再跳成"开" -->
         <LinearLayout
+            android:id="@+id/cfg_card"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/card_bg"
             android:orientation="vertical"
-            android:padding="18dp">
+            android:padding="18dp"
+            android:visibility="gone">
 
             <TextView style="@style/ConfigLabel" android:text="监听地址（host:port）" />
             <EditText

@@ -104,7 +104,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         watchBody = view.findViewById(R.id.watch_body)
         watchUnbind = view.findViewById(R.id.btn_watch_unbind)
         watchUnbind.setOnClickListener { confirmUnbind() }
-        watchSwitch.isChecked = Prefs.watchEnabled
+        watchSwitch.setCheckedInstant(Prefs.watchEnabled)
         watchSwitch.setOnCheckedChangeListener { _, checked -> setWatchEnabled(checked) }
         view.findViewById<Button>(R.id.btn_watch_connect).setOnClickListener {
             startActivity(Intent(requireContext(), WatchConnectActivity::class.java))
@@ -356,7 +356,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
             return
         }
         if (!Prefs.consent) {
-            watchSwitch.isChecked = false
+            watchSwitch.setCheckedInstant(false)
             Toast.makeText(requireContext(), R.string.watch_need_consent, Toast.LENGTH_SHORT).show()
             return
         }
@@ -385,7 +385,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
             if (granted) {
                 WatchManager.setEnabled(true)
             } else {
-                watchSwitch.isChecked = false
+                watchSwitch.setCheckedInstant(false)
                 Toast.makeText(requireContext(), R.string.watch_perm_denied, Toast.LENGTH_LONG).show()
             }
             return
@@ -395,7 +395,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
 
     private fun renderWatch(s: WatchManager.Snapshot) {
         watchSwitch.setOnCheckedChangeListener(null)
-        watchSwitch.isChecked = s.enabled
+        watchSwitch.setCheckedInstant(s.enabled)
         watchSwitch.setOnCheckedChangeListener { _, checked -> setWatchEnabled(checked) }
         watchTitle.text = if (s.connected && s.name.isNotBlank()) s.name else getString(R.string.watch_title_off)
         watchTitle.isClickable = s.enabled

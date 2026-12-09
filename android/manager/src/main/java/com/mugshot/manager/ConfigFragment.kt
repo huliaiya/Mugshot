@@ -36,11 +36,16 @@ class ConfigFragment : Fragment() {
     private lateinit var switchWebUi: SwitchCompat
     private lateinit var tokenView: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var card: View
+    private lateinit var errorView: TextView
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?,
     ): View {
         val v = inflater.inflate(R.layout.fragment_config, container, false)
+        card = v.findViewById(R.id.cfg_card)
+        errorView = v.findViewById(R.id.cfg_error)
+        errorView.setOnClickListener { load() }
         editListen = v.findViewById(R.id.cfg_listen)
         editDataDir = v.findViewById(R.id.cfg_datadir)
         editRate = v.findViewById(R.id.cfg_rate)
@@ -75,8 +80,17 @@ class ConfigFragment : Fragment() {
             if (view == null) return@launch
             progress.visibility = View.GONE
             when (result) {
-                is ServerConfig -> fill(result)
-                is Exception -> Toast.makeText(requireContext(), "读取配置失败：${result.message}", Toast.LENGTH_SHORT).show()
+                is ServerConfig -> {
+                    fill(result)
+                    errorView.visibility = View.GONE
+                    // 读取成功后再显示卡片：开关不会先以默认的"关"出现再跳成"开"
+                    card.visibility = View.VISIBLE
+                }
+                is Exception -> {
+                    errorView.text = "读取配置失败：${result.message}（点此重试）"
+                    errorView.visibility = View.VISIBLE
+                    Toast.makeText(requireContext(), "读取配置失败：${result.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -91,9 +105,9 @@ class ConfigFragment : Fragment() {
         editTimeout.setText(c.onlineTimeoutSec.toString())
         editRepo.setText(c.githubRepo)
         editMirror.setText(c.githubMirror)
-        switchAutoCheck.isChecked = c.updateAutoCheck
-        switchAutoApply.isChecked = c.updateAutoApply
-        switchWebUi.isChecked = c.webuiEnabled
+        switchAutoCheck.setCheckedInstant(c.updateAutoCheck)
+        switchAutoApply.setCheckedInstant(c.updateAutoApply)
+        switchWebUi.setCheckedInstant(c.webuiEnabled)
         tokenView.text = c.token
     }
 

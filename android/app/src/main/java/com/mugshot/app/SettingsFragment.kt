@@ -59,7 +59,7 @@ class SettingsFragment : Fragment() {
 
         // 运行日志自动滚动开关
         val swAutoScroll = view.findViewById<android.widget.Switch>(R.id.sw_log_autoscroll)
-        swAutoScroll.isChecked = Prefs.logAutoScroll
+        swAutoScroll.setCheckedInstant(Prefs.logAutoScroll)
         swAutoScroll.setOnCheckedChangeListener { _, checked -> Prefs.logAutoScroll = checked }
 
         // 手表自动同步：总开关 + 间隔 + 三项自动测量（保存即时生效）
@@ -98,10 +98,10 @@ class SettingsFragment : Fragment() {
         sbMin.progress = ((Prefs.watchAutoSyncMin - 5) / step).coerceIn(0, maxProgress)
         tvMin.text = getString(R.string.watch_auto_sync_min_value, Prefs.watchAutoSyncMin)
 
-        swSync.isChecked = Prefs.watchAutoSync
-        swHr.isChecked = Prefs.watchAutoHeart
-        swBp.isChecked = Prefs.watchAutoBp
-        swSpo2.isChecked = Prefs.watchAutoSpo2
+        swSync.setCheckedInstant(Prefs.watchAutoSync)
+        swHr.setCheckedInstant(Prefs.watchAutoHeart)
+        swBp.setCheckedInstant(Prefs.watchAutoBp)
+        swSpo2.setCheckedInstant(Prefs.watchAutoSpo2)
         body.visibility = if (Prefs.watchAutoSync) View.VISIBLE else View.GONE
 
         swSync.setOnCheckedChangeListener { _, checked ->

@@ -46,6 +46,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/update", a.requirePlugin(a.handleUpdate))
 	mux.HandleFunc("/admin/config", a.requirePlugin(a.handleAdminConfig))
 	mux.HandleFunc("/admin/logs", a.requirePlugin(a.handleAdminLogs))
+	mux.HandleFunc("/admin/restart", a.requirePlugin(a.handleRestart))
 	mux.HandleFunc("/local/config", a.handleLocalConfig)
 	mux.HandleFunc("/api/v1/report", a.requireDevice(a.handleHTTPReport))
 }
@@ -269,6 +270,26 @@ func (a *API) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 	}
+}
+
+// handleRestart 重启服务：回包后进程退出，由 systemd Restart=always 拉起。
+// 非 systemd 环境（手动运行、无重启策略的容器）不会自动拉起，响应里会说明。
+func (a *API) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"note": "服务即将重启（约几秒后恢复）；由 systemd Restart=always 自动拉起，手动运行的环境需要自己重新启动",
+	})
+	go func() {
+		time.Sleep(500 * time.Millisecond) // let the response flush
+		log.Printf("[api] 收到重启请求 ip=%s，退出进程等待 systemd 拉起", remoteIP(r))
+		a.hub.Close()
+		a.store.Close()
+		osExit(0)
+	}()
 }
 
 // handleAdminLogs 返回服务本次运行以来的日志（内存环形缓冲，最多 2000 行）。

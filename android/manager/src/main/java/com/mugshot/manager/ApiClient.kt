@@ -61,6 +61,9 @@ class ApiClient(baseUrl: String, private val token: String) {
     /** GET /admin/logs：服务本次运行以来的运行日志文本。 */
     fun logs(lines: Int = 500): String = call("/admin/logs?lines=$lines").optString("logs")
 
+    /** POST /admin/restart：重启服务端（由 systemd 自动拉起）。 */
+    fun restart(): String = call("/admin/restart", "POST").optString("note", "服务即将重启")
+
     /** 提交设置补丁，返回服务端的提示与端口/重启信息。 */
     fun saveConfig(patch: JSONObject): SaveResult =
         SaveResult.from(call("/admin/config", "POST", patch))
