@@ -485,7 +485,3 @@ class ServerClient {
 // 模块级单例：热重载时旧模块实例的 close 会被 addCleanup 调用
 const client = new ServerClient()
 export default client
-
-export function pickServerClient() {
-  return client
-}

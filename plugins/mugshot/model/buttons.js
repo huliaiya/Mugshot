@@ -26,10 +26,6 @@ export function commandButton(text, command, style = 1) {
   }
 }
 
-export function linkButton(text, link, style = 4) {
-  return { text, link, style }
-}
-
 /**
  * 组装最终回复消息：[图片, 按钮...]
  * @param {*} img runtime.render 返回的 segment.image 元素

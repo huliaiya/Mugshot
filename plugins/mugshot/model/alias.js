@@ -30,8 +30,3 @@ export function isFixedAction(action) {
 export function cmd(action = "") {
   return `#${isFixedAction(action) ? FIXED_HELP_PREFIX : commandAlias()}${action}`
 }
-
-/** 是否为当前配置的指令前缀 */
-export function matchesAlias(prefix) {
-  return prefix === commandAlias()
-}

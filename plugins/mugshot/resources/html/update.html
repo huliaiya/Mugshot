@@ -14,14 +14,12 @@
   table.rows .k { color: {{ backdrop.accents[3] }}; width: 150px; }
   table.rows .v { color: {{ backdrop.accents[4] }}; font-weight: 700; }
   table.rows .v.warn { color: #ffb74d; }
-  .tag { display: inline-block; font-size: 14px; padding: 3px 12px; border-radius: 999px; background: rgba(61,213,152,.14); color: #3dd598; border: 1px solid rgba(61,213,152,.4); font-weight: 600; margin-bottom: 16px; }
   .meta { font-size: 14px; color: #8a93ad; display: flex; justify-content: space-between; border-top: 1px solid #1f2a44; padding-top: 14px; }
 </style>
 </head>
 <body>
 <div class="card">
   <div class="title">{{ title }}</div>
-  {{ if confirm }}<div class="tag">等待确认</div>{{ /if }}
   {{ if message }}<div class="msg">{{ message }}</div>{{ /if }}
   {{ if rows && rows.length }}
   <table class="rows">
@@ -30,7 +28,7 @@
     {{ /each }}
   </table>
   {{ /if }}
-  <div class="meta"><span>Mugshot</span><span>插件更新</span></div>
+  <div class="meta"><span>Mugshot</span><span>{{ if footer }}{{ footer }}{{ else }}插件更新{{ /if }}</span></div>
 </div>
 </body>
 </html>

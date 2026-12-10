@@ -3,7 +3,6 @@
 import makeConfig from "../../../lib/plugins/config.js"
 
 export const PLUGIN_NAME = "mugshot"
-export const PLUGIN_VERSION = "1.0.0"
 export const GITHUB_REPO_DEFAULT = "huliaiya/Mugshot"
 
 const DEFAULT = {
@@ -33,6 +32,6 @@ const DEFAULT = {
   device_btn_per_row: 5,
 }
 
-const { config, configSave, configFile } = await makeConfig(PLUGIN_NAME, DEFAULT, {}, { watch: true })
+const { config, configSave } = await makeConfig(PLUGIN_NAME, DEFAULT, {}, { watch: true })
 
-export { config, configSave, configFile }
+export { config, configSave }

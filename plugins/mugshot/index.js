@@ -13,7 +13,7 @@ import plugin from "../../lib/plugins/plugin.js"
 import { config } from "./model/config.js"
 import server from "./model/server.js"
 import { renderCard, fallbackText } from "./model/render.js"
-import { isQQBot, buildReply, commandButton, linkButton } from "./model/buttons.js"
+import { isQQBot, buildReply, commandButton } from "./model/buttons.js"
 import {
   statusView,
   deviceView,
@@ -41,6 +41,12 @@ let updating = false
 // 实例字段撑不过单条消息，冷却必须放模块级才能跨消息生效。
 const freshCooldown = new Map() // user_id -> last fresh query ts
 
+// 动作列表与匹配正则只定义一份：rule 的 reg（框架要字符串）与 dispatch 的解析共用，
+// 避免两处写法不一致导致「规则命中但解析不出来」。
+const ACTIONS = "用过什么|更新日志|在干嘛|详情|查看|列表|状态|更新|帮助"
+const RULE_REG = `^#[^\\s]+?(${ACTIONS})[\\s\\S]*$`
+const DISPATCH_RE = new RegExp(`^#([^\\s]+?)(${ACTIONS})([\\s\\S]*)$`)
+
 export class Mugshot extends plugin {
   constructor() {
     super({
@@ -60,7 +66,7 @@ export class Mugshot extends plugin {
         // 统一入口：前缀由配置 alias 决定（默认 群主），改别名无需重启；
         // 帮助与更新固定 #群主，其余指令必须使用当前别名。
         {
-          reg: "^#[^\\s]+?(用过什么|更新日志|在干嘛|详情|查看|列表|状态|更新|帮助)[\\s\\S]*$",
+          reg: RULE_REG,
           fnc: "dispatch",
           permission: "all",
         },
@@ -96,15 +102,15 @@ export class Mugshot extends plugin {
    */
   async dispatch() {
     const text = String(this.e.msg || "").trim()
-    const m = text.match(/^#([^\s]+?)(用过什么|更新日志|在干嘛|详情|查看|列表|状态|更新|帮助)([\s\S]*)$/)
+    const m = text.match(DISPATCH_RE)
     if (!m) return false
     const prefix = m[1]
     const action = m[2]
     const arg = (m[3] || "").trim()
 
-    // 帮助与更新固定 #群主，不随别名变化
+    // 帮助与更新固定 #群主（别名改错时仍能进），同时兼容当前别名，避免 #<别名>更新 静默无响应
     if (isFixedAction(action)) {
-      if (prefix !== FIXED_HELP_PREFIX) return false
+      if (prefix !== FIXED_HELP_PREFIX && prefix !== commandAlias()) return false
       if (action === "帮助") return this.help()
       if (!this.e.isMaster) return this.#renderError("权限不足", "仅 Master 可使用 #群主更新")
       return this.pluginUpdate()
@@ -186,7 +192,7 @@ export class Mugshot extends plugin {
       backdrop: getBackdrop(),
     }
     const img = await renderCard(this.e, "devices", data)
-    const rows = this.#deviceButtonRows(devices.map(d => ({ name: d.device_name })), "查看")
+    const rows = this.#deviceButtonRows(devices.map(d => ({ name: d.device_name })))
     return this.#send(img, rows, [
       ["设备列表渲染失败", `共 ${devices.length} 台设备：\n` + devices.map(d => `${d.online ? "[在线]" : "[离线]"} ${d.device_name}（最后上报 ${d.last_report_short}）`).join("\n")],
     ])
@@ -285,9 +291,9 @@ export class Mugshot extends plugin {
       title: "Mugshot 服务端状态",
       rows: [
         { label: "服务端地址", value: config.server_url },
-        { label: "服务端版本", value: `${health.version}（go ${health.go || "-"}）` },
+        { label: "服务端版本", value: `${health.version || "未知"}（go ${health.go || "-"}）` },
         { label: "运行时长", value: formatUptime(health.uptime_sec) },
-        { label: "在线设备", value: `${health.devices_online} / ${health.devices_total}` },
+        { label: "在线设备", value: `${health.devices_online ?? 0} / ${health.devices_total ?? 0}` },
         { label: "插件提交", value: versionInfo ? versionInfo.current : "-" },
         {
           label: "可用更新",
@@ -295,12 +301,13 @@ export class Mugshot extends plugin {
           cls: versionInfo?.updateAvailable ? "warn" : "",
         },
       ],
+      footer: "服务端状态",
       server: pluginFooter(),
       backdrop: getBackdrop(),
     }
     const img = await renderCard(this.e, "update", data)
     return this.#send(img, null, [
-      ["服务端状态渲染失败", `mugshot-server ${health.version}，在线设备 ${health.devices_online}/${health.devices_total}`],
+      ["服务端状态渲染失败", `mugshot-server ${health.version || "未知"}，在线设备 ${health.devices_online ?? 0}/${health.devices_total ?? 0}`],
     ])
   }
 
@@ -383,6 +390,25 @@ export class Mugshot extends plugin {
   // ---------- 内部通用流程 ----------
 
   /**
+   * fresh 冷却：同一用户冷却期内不重复唤醒手机。
+   * 返回剩余毫秒（>0 表示冷却中）；可触发时记录本次时间并顺带清理过期项，防止 Map 无限膨胀。
+   */
+  #freshCooldownRemain() {
+    const cd = config.fresh_cooldown_ms || 10000
+    const now = Date.now()
+    const last = freshCooldown.get(this.e.user_id) || 0
+    const remain = cd - (now - last)
+    if (remain > 0) return remain
+    freshCooldown.set(this.e.user_id, now)
+    if (freshCooldown.size > 500) {
+      for (const [uid, ts] of freshCooldown) {
+        if (now - ts > cd) freshCooldown.delete(uid)
+      }
+    }
+    return 0
+  }
+
+  /**
    * 全部设备卡片入口：先取设备列表，live 时并发触发一轮实时上报。
    * 与单台查询共用同一用户冷却（fresh_cooldown_ms），冷却期内直接用最近快照。
    */
@@ -401,12 +427,10 @@ export class Mugshot extends plugin {
     let cooldownNote = ""
     let refresh = null
     if (live) {
-      const last = freshCooldown.get(this.e.user_id) || 0
-      const remain = (config.fresh_cooldown_ms || 10000) - (Date.now() - last)
+      const remain = this.#freshCooldownRemain()
       if (remain > 0) {
         cooldownNote = `实时刷新冷却中（${Math.ceil(remain / 1000)} 秒），以下为最近快照`
       } else {
-        freshCooldown.set(this.e.user_id, Date.now())
         refresh = await this.#refreshOnlineDevices(devices)
       }
     }
@@ -471,20 +495,10 @@ export class Mugshot extends plugin {
     let useFresh = !!fresh
     let cooldownNote = ""
     if (useFresh) {
-      const last = freshCooldown.get(this.e.user_id) || 0
-      const remain = (config.fresh_cooldown_ms || 10000) - (Date.now() - last)
+      const remain = this.#freshCooldownRemain()
       if (remain > 0) {
         useFresh = false
         cooldownNote = `请求过于频繁（${Math.ceil(remain / 1000)} 秒冷却内），本次展示缓存数据`
-      } else {
-        freshCooldown.set(this.e.user_id, Date.now())
-        // 冷却表防膨胀：超过 500 个用户时清理过期项
-        if (freshCooldown.size > 500) {
-          const now = Date.now()
-          for (const [uid, ts] of freshCooldown) {
-            if (now - ts > (config.fresh_cooldown_ms || 10000)) freshCooldown.delete(uid)
-          }
-        }
       }
     }
 
@@ -529,13 +543,13 @@ export class Mugshot extends plugin {
     ])
   }
 
-  #deviceButtonRows(items, prefix) {
+  #deviceButtonRows(items) {
     const perRow = Math.min(Math.max(config.device_btn_per_row || 5, 1), 10)
     const rows = []
     for (let i = 0; i < items.length && rows.length < 5; i += perRow) {
       rows.push(
         items.slice(i, i + perRow).map(item =>
-          commandButton(item.name, `${cmd(prefix === "详情" ? "详情" : "查看")} ${item.name}`, 1),
+          commandButton(item.name, `${cmd("查看")} ${item.name}`, 1),
         ),
       )
     }
@@ -574,8 +588,8 @@ export class Mugshot extends plugin {
   }
 }
 
-function updateCardData(title, message, confirm = false) {
-  return { title, message, confirm, server: pluginFooter(), backdrop: getBackdrop() }
+function updateCardData(title, message) {
+  return { title, message, footer: "插件更新", server: pluginFooter(), backdrop: getBackdrop() }
 }
 
 /** 设备 -> 列表卡片行数据（含电池/前台应用摘要） */
