@@ -14,6 +14,8 @@
     <color name="accent">#7FB2FF</color>
     <color name="nav_active">#7FB2FF</color>
     <color name="nav_inactive">#8B93A7</color>
+    <!-- 底部导航选中项药丸底色 -->
+    <color name="nav_indicator">#337FB2FF</color>
 
     <!-- 毛玻璃外观：背景渐变 / 彩色光斑 / 半透明卡片 -->
     <color name="glass_bg_top">#0C1220</color>

@@ -32,6 +32,11 @@
             app:itemIconTint="@color/bottom_nav_item"
             app:itemTextColor="@color/bottom_nav_item"
             app:labelVisibilityMode="labeled"
+            app:itemActiveIndicatorStyle="@style/MugshotNavIndicator"
+            app:itemTextAppearanceActive="@style/MugshotNavLabel"
+            app:itemTextAppearanceInactive="@style/MugshotNavLabel"
+            app:itemTextAppearanceActiveBoldEnabled="false"
+            app:itemRippleColor="@android:color/transparent"
             app:menu="@menu/bottom_nav" />
     </LinearLayout>
 </FrameLayout>
