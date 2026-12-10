@@ -155,6 +155,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
         refreshShizuku()
         refreshLsp()
         refreshProbeState()
+        // 回到前台时补一次回连：进程重启后若当时缺权限/蓝牙没开/手表没广播，
+        // 这里会用最新状态再试一次，不必等用户手动进连接页重连
+        WatchManager.retryIfNeeded()
         ReportService.removeListener(this)
         if (ReportService.isRunning) {
             // 服务在跑：订阅服务的连接状态，实时刷新（不必等 onResume）

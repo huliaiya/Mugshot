@@ -29,6 +29,7 @@ object Prefs {
     const val KEY_WATCH_AUTO_HR = "watch_auto_hr"
     const val KEY_WATCH_AUTO_BP = "watch_auto_bp"
     const val KEY_WATCH_AUTO_SPO2 = "watch_auto_spo2"
+    const val KEY_WATCH_AUTO_CONNECT = "watch_auto_connect"
 
     /** 主题模式：0 跟随系统 / 1 浅色 / 2 深色 */
     const val THEME_FOLLOW_SYSTEM = 0
@@ -75,24 +76,32 @@ object Prefs {
         get() = sp(MugshotApp.instance).getInt(KEY_REPORT_INTERVAL, 300)
         set(v) = sp(MugshotApp.instance).edit().putInt(KEY_REPORT_INTERVAL, v.coerceIn(30, 3600)).apply()
 
-    /** 是否启用蓝牙手表连接 */
+    /** 是否启用蓝牙手表连接（同步落盘：连接成功瞬间进程被杀也不能丢） */
     var watchEnabled: Boolean
         get() = sp(MugshotApp.instance).getBoolean(KEY_WATCH_ENABLED, false)
-        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_ENABLED, v).apply()
+        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_ENABLED, v).commit()
 
-    /** 上次连接的手表 MAC，用于启动时直接回连 */
+    /** 上次连接的手表 MAC，用于启动时直接回连（同步落盘，避免刚连上就被杀导致要重新扫描） */
     var watchAddress: String
         get() = sp(MugshotApp.instance).getString(KEY_WATCH_ADDRESS, "") ?: ""
-        set(v) = sp(MugshotApp.instance).edit().putString(KEY_WATCH_ADDRESS, v.trim()).apply()
+        set(v) = sp(MugshotApp.instance).edit().putString(KEY_WATCH_ADDRESS, v.trim()).commit()
 
     var watchName: String
         get() = sp(MugshotApp.instance).getString(KEY_WATCH_NAME, "") ?: ""
-        set(v) = sp(MugshotApp.instance).edit().putString(KEY_WATCH_NAME, v.trim()).apply()
+        set(v) = sp(MugshotApp.instance).edit().putString(KEY_WATCH_NAME, v.trim()).commit()
 
     /** 用户手动改过手表名称后不再用蓝牙广播名覆盖 */
     var watchNameManual: Boolean
         get() = sp(MugshotApp.instance).getBoolean(KEY_WATCH_NAME_MANUAL, false)
-        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_NAME_MANUAL, v).apply()
+        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_NAME_MANUAL, v).commit()
+
+    /**
+     * 直连失败过：后续改用 autoConnect 让系统在手表可连接时自动连上。
+     * 必须落盘（进程被杀后重启也要沿用），否则每次重开 App 都得重新手动连。
+     */
+    var watchAutoConnect: Boolean
+        get() = sp(MugshotApp.instance).getBoolean(KEY_WATCH_AUTO_CONNECT, false)
+        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_AUTO_CONNECT, v).commit()
 
     /** 8 位 ASCII 绑定 ID：手表记住该 ID，必须持久化且不要频繁更换 */
     var watchUserId: String

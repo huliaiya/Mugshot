@@ -70,6 +70,10 @@ object WatchManager {
     private const val WRITE_RETRY_MS = 80L
     private const val WRITE_TIMEOUT_MS = 400L
     private const val CONNECT_TIMEOUT_MS = 15000L
+    /** autoConnect 模式下系统会一直等到手表可连，超时给足 45 秒 */
+    private const val AUTO_CONNECT_TIMEOUT_MS = 45000L
+    /** 同一地址连续多少次服务发现失败才认定「选错设备」并清空绑定 */
+    private const val SERVICE_FAIL_LIMIT = 3
     private const val CANDIDATE_PUBLISH_MS = 400L
     private const val MEASURE_TIMEOUT_MS = 120_000L
     private const val STEP_REFRESH_MS = 60_000L
@@ -112,13 +116,36 @@ object WatchManager {
     private var quickDrops = 0
     private var connectedAt = 0L
     private var userStopped = false
+    /** 直连失败后改用 autoConnect：手表息屏不广播时系统也会在它可连时自动连上（落盘，跨进程重启沿用） */
+    private var preferAutoConnect: Boolean
+        get() = Prefs.watchAutoConnect
+        set(v) { Prefs.watchAutoConnect = v }
+    /** 同一地址连续服务发现失败次数：偶发失败不再直接清空已保存的手表 */
+    private var serviceFailCount = 0
+    private var bluetoothReceiverRegistered = false
     private var readQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var readStarted = false
     private val readTimeout = Runnable { readNext() }
     private val connectTimeout = Runnable {
         if (snap.state == STATE_CONNECTING || snap.state == STATE_BINDING) {
             LogStore.log("watch", "连接超时，断开后重试")
+            // 直连超时说明手表此刻没在广播，后续改用 autoConnect 交给系统等它可连
+            preferAutoConnect = true
             failAndRetry("连接手表超时，请确认手表在附近并已开机")
+        }
+    }
+
+    /** 蓝牙被重新打开后自动回连：启动时蓝牙关着也不会一直卡在错误态 */
+    private val bluetoothReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state != BluetoothAdapter.STATE_ON) return
+            if (!Prefs.watchEnabled || !Prefs.consent || userStopped) return
+            LogStore.log("watch", "系统蓝牙已开启，自动回连手表")
+            reconnectIdx = 0
+            serviceFailCount = 0
+            connectSavedOrScan()
         }
     }
 
@@ -148,9 +175,11 @@ object WatchManager {
     }
 
     private fun failAndRetry(message: String) {
-        suppressReconnect = true
+        // 不设 suppressReconnect：这里明确要继续重试，置位会让紧随其后的断开回调被当成主动断开
         disconnectGatt()
         setState(STATE_ERROR, message)
+        // 每次失败都往后挪一档，避免服务发现反复失败时 5 秒一次的高频重连
+        reconnectIdx = (reconnectIdx + 1).coerceAtMost(RECONNECT_DELAYS.lastIndex)
         scheduleReconnect()
     }
 
@@ -159,7 +188,43 @@ object WatchManager {
         ctx = context.applicationContext
         initialized = true
         snap = snap.copy(enabled = Prefs.watchEnabled)
+        registerBluetoothReceiver()
         if (Prefs.watchEnabled && Prefs.consent) startInternal(auto = true)
+    }
+
+    private fun registerBluetoothReceiver() {
+        if (bluetoothReceiverRegistered) return
+        bluetoothReceiverRegistered = true
+        try {
+            val filter = android.content.IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                ctx.registerReceiver(bluetoothReceiver, filter)
+            }
+        } catch (e: Exception) {
+            bluetoothReceiverRegistered = false
+            LogStore.log("watch", "注册蓝牙状态监听失败：" + (e.message ?: "未知错误"))
+        }
+    }
+
+    /**
+     * 界面回到前台、权限刚授予、或蓝牙刚打开时调用：
+     * 已启用但没连上、也没有重连任务在排队时，重新尝试回连。
+     * 之前启动时缺权限/蓝牙关闭会直接停在错误态不再重试，必须手动重连。
+     */
+    fun retryIfNeeded() {
+        if (!Prefs.watchEnabled || !Prefs.consent || userStopped) return
+        if (snap.state == STATE_CONNECTED || snap.state == STATE_CONNECTING || snap.state == STATE_BINDING) {
+            if (gatt != null) return
+        }
+        if (reconnectScheduled) return
+        if (!hasPermissions()) return
+        val adapter = adapter() ?: return
+        if (!adapter.isEnabled) return
+        LogStore.log("watch", "重试回连手表")
+        reconnectIdx = 0
+        connectSavedOrScan()
     }
 
     fun addListener(l: (Snapshot) -> Unit) {
@@ -343,6 +408,12 @@ object WatchManager {
         main.removeCallbacksAndMessages(null)
         autoScheduled = false
         stepTicking = false
+        // 这些标志必须一起复位：残留的 reconnectScheduled 会让之后的 scheduleReconnect 全部失效，
+        // 表现为「重新打开开关也再也不自动重连，只能手动连」
+        reconnectScheduled = false
+        reconnectIdx = 0
+        serviceFailCount = 0
+        preferAutoConnect = false
         stopScan()
         disconnectGatt()
         health = HryFineProtocol.Health()
@@ -368,10 +439,9 @@ object WatchManager {
 
     private fun connectSavedOrScan() {
         if (!Prefs.watchEnabled || userStopped) return
-        // 已在连接/绑定/已连接时忽略重复触发，避免把正常连接打断
-        if (snap.state == STATE_CONNECTED || snap.state == STATE_CONNECTING || snap.state == STATE_BINDING) {
-            if (snap.state != STATE_BINDING || gatt != null) return
-        }
+        // 只有真的还有一条活的连接/连接尝试时才忽略重复触发；
+        // 状态残留（CONNECTING/CONNECTED 但 gatt 已经没了）必须放行，否则会永久卡住不再重连
+        if (gatt != null && snap.state in listOf(STATE_CONNECTING, STATE_BINDING, STATE_CONNECTED)) return
         if (!hasPermissions()) {
             setState(STATE_ERROR, "缺少蓝牙权限")
             return
@@ -471,6 +541,9 @@ object WatchManager {
         } ?: return
         stopScan()
         reconnectIdx = 0
+        // 用户手动选了设备：以这次选择为准，清掉之前的失败计数与 autoConnect 降级
+        serviceFailCount = 0
+        preferAutoConnect = false
         Prefs.watchAddress = address
         if (name.isNotBlank()) Prefs.watchName = name
         connect(dev)
@@ -533,11 +606,12 @@ object WatchManager {
         bound = false
         suppressReconnect = false
         connectedDevice = device
-        setState(STATE_CONNECTING, "正在连接 ${safeNameOf(device)}…")
-        LogStore.log("watch", "连接手表 ${safeNameOf(device)} (${device.address})")
+        val auto = preferAutoConnect && Prefs.watchAddress == device.address
+        setState(STATE_CONNECTING, "正在连接 ${safeNameOf(device)}…" + if (auto) "（等待手表可连接）" else "")
+        LogStore.log("watch", "连接手表 ${safeNameOf(device)} (${device.address})，autoConnect=$auto")
         try {
-            gatt = device.connectGatt(ctx, false, gattCallback, TRANSPORT_LE)
-            main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
+            gatt = device.connectGatt(ctx, auto, gattCallback, TRANSPORT_LE)
+            main.postDelayed(connectTimeout, if (auto) AUTO_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS)
         } catch (e: Exception) {
             setState(STATE_ERROR, "连接失败：" + (e.message ?: "未知错误"))
             scheduleReconnect()
@@ -595,6 +669,8 @@ object WatchManager {
             if (g !== gatt) return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 reconnectIdx = 0
+                // 注意：不在这里把 preferAutoConnect 复位。手表休眠/息屏会主动断开（status 19），
+                // 保留 autoConnect 才能让系统等它重新可连时自动接上，而不是每次都直连失败
                 LogStore.log("watch", "GATT 已连接，发现服务")
                 connectedAt = System.currentTimeMillis()
                 g.discoverServices()
@@ -605,6 +681,8 @@ object WatchManager {
                 LogStore.log("watch", "手表连接断开（status=$status ${statusText(status)}，持续 ${lived}ms，连续快速断开 $quickDrops 次）")
                 val fatal = suppressReconnect
                 suppressReconnect = false
+                // 连不上（超时/133）基本都是手表此刻没在广播：后续改用 autoConnect 交给系统等它
+                if (status != 0 && status != 19) preferAutoConnect = true
                 if (quickDrops >= 3) {
                     // 连续被手表断开：放慢重连节奏，避免高频占用蓝牙
                     reconnectIdx = RECONNECT_DELAYS.lastIndex
@@ -629,11 +707,18 @@ object WatchManager {
                 return
             }
             val nus = g.getService(UUID.fromString(HryFineProtocol.SERVICE_UUID)) ?: run {
-                // 选错设备：清掉地址，让用户重新挑选，避免无限重连同一个错误设备
-                suppressReconnect = true
-                Prefs.watchAddress = ""
-                disconnectGatt()
-                setState(STATE_ERROR, "该设备不是 HryFine 手表（缺少命令服务），请重新扫描并选择手表")
+                // 偶发的服务发现不全（信号差、GATT 缓存）不能直接清掉已保存的手表，
+                // 否则下次打开 App 又要重新扫描选择；连续多次失败才认定选错了设备
+                if (++serviceFailCount >= SERVICE_FAIL_LIMIT) {
+                    suppressReconnect = true
+                    Prefs.watchAddress = ""
+                    serviceFailCount = 0
+                    disconnectGatt()
+                    setState(STATE_ERROR, "该设备不是 HryFine 手表（缺少命令服务），请重新扫描并选择手表")
+                } else {
+                    LogStore.log("watch", "未找到命令服务（第 $serviceFailCount 次），保留绑定并重试")
+                    failAndRetry("手表服务尚未就绪，正在重试（$serviceFailCount/$SERVICE_FAIL_LIMIT）")
+                }
                 return
             }
             writeChar = nus.getCharacteristic(UUID.fromString(HryFineProtocol.WRITE_UUID))
@@ -643,10 +728,16 @@ object WatchManager {
             val w = writeChar
             val n = notifyChar
             if (w == null || n == null) {
-                suppressReconnect = true
-                Prefs.watchAddress = ""
-                disconnectGatt()
-                setState(STATE_ERROR, "手表命令通道不完整，请换一个设备试试")
+                if (++serviceFailCount >= SERVICE_FAIL_LIMIT) {
+                    suppressReconnect = true
+                    Prefs.watchAddress = ""
+                    serviceFailCount = 0
+                    disconnectGatt()
+                    setState(STATE_ERROR, "手表命令通道不完整，请换一个设备试试")
+                } else {
+                    LogStore.log("watch", "命令通道不完整（第 $serviceFailCount 次），保留绑定并重试")
+                    failAndRetry("手表命令通道尚未就绪，正在重试（$serviceFailCount/$SERVICE_FAIL_LIMIT）")
+                }
                 return
             }
             reassembler.reset()
@@ -815,6 +906,8 @@ object WatchManager {
             if (!Prefs.watchNameManual && name.isNotBlank()) Prefs.watchName = name
             snap = snap.copy(address = dev.address, name = Prefs.watchName)
         }
+        // 连上过一次就说明绑定信息有效，清掉失败计数
+        serviceFailCount = 0
         main.removeCallbacks(connectTimeout)
         setState(STATE_CONNECTED, "已连接")
         snap = snap.copy(updatedAt = System.currentTimeMillis())
@@ -873,6 +966,9 @@ object WatchManager {
         suppressReconnect = true
         connectedAt = 0
         quickDrops = 0
+        serviceFailCount = 0
+        preferAutoConnect = false
+        reconnectScheduled = false
         main.postDelayed({
             try {
                 if (dev != null && dev.bondState != BluetoothDevice.BOND_NONE) {
@@ -1221,11 +1317,12 @@ object WatchManager {
                         if (!bound) onBound()
                     }
                     HryFineProtocol.SUB_BIND_REJECT -> {
-                        LogStore.log("watch", "手表拒绝绑定，需要重新选择设备")
+                        // 手表拒绝绑定：保留已保存的地址（不再因为一次拒绝就丢掉持久化），
+                        // 只停止自动重连，交给用户决定是重新扫描还是在手表上同意
+                        LogStore.log("watch", "手表拒绝绑定，已停止自动重连")
                         suppressReconnect = true
-                        Prefs.watchAddress = ""
                         disconnectGatt()
-                        setState(STATE_ERROR, "手表拒绝绑定，请重新扫描并在手表上同意")
+                        setState(STATE_ERROR, "手表拒绝绑定，请在手表上同意后点「重新扫描」")
                     }
                     else -> {
                         val label = when (frame.sub) {
