@@ -6,6 +6,7 @@ import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 class LogFragment : Fragment() {
 
     private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var scroll: ScrollView
     private lateinit var hint: TextView
     private lateinit var text: TextView
 
@@ -35,6 +37,7 @@ class LogFragment : Fragment() {
     ): View {
         val v = inflater.inflate(R.layout.fragment_log, container, false)
         swipe = v.findViewById(R.id.log_swipe)
+        scroll = v.findViewById(R.id.log_scroll)
         hint = v.findViewById(R.id.log_hint)
         text = v.findViewById(R.id.log_text)
         swipe.setOnRefreshListener { load(showSpinner = true) }
@@ -72,6 +75,8 @@ class LogFragment : Fragment() {
                 is String -> {
                     text.text = result.ifBlank { "暂无日志" }
                     hint.text = "服务端本次运行以来的日志（最多 500 行），每 5 秒自动刷新"
+                    // 开关关闭时保持用户当前阅读位置，不打断手动翻看
+                    if (Prefs.logAutoScroll) scrollToBottom()
                 }
                 is Exception -> {
                     // 服务端还没升级时 /admin/logs 不存在，直接说清原因而不是甩一个 404
@@ -87,5 +92,10 @@ class LogFragment : Fragment() {
                 }
             }
         }
+    }
+
+    /** 等新文本完成布局后再滚到底，否则内容高度还没更新会滚不到位 */
+    private fun scrollToBottom() {
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
 }

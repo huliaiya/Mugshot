@@ -61,6 +61,11 @@ class ConfigFragment : Fragment() {
         tokenView = v.findViewById(R.id.cfg_token)
         progress = v.findViewById(R.id.cfg_progress)
 
+        // 本机偏好：只写本地 Prefs，不随「保存设置」提交给服务端
+        val switchLogAutoScroll = v.findViewById<SwitchCompat>(R.id.cfg_log_autoscroll)
+        switchLogAutoScroll.setCheckedInstant(Prefs.logAutoScroll)
+        switchLogAutoScroll.setOnCheckedChangeListener { _, checked -> Prefs.logAutoScroll = checked }
+
         v.findViewById<Button>(R.id.cfg_save).setOnClickListener { save() }
         v.findViewById<Button>(R.id.cfg_regen).setOnClickListener { regenToken() }
         return v

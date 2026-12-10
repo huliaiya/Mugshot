@@ -13,6 +13,39 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
+            android:text="本机设置"
+            android:textColor="@color/text_main"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="20dp"
+            android:background="@drawable/card_bg"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/cfg_log_autoscroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="运行日志自动滚动到最新内容"
+                android:textColor="@color/text_main" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="关闭后刷新日志时保持当前阅读位置，需要手动滑动查看最新内容"
+                android:textColor="@color/text_sub"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
             android:text="服务器设置"
             android:textColor="@color/text_main"
             android:textSize="20sp"

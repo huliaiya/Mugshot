@@ -11,6 +11,7 @@ object Prefs {
     private const val KEY_TOKEN = "token"
     private const val KEY_AUTO_REFRESH = "auto_refresh"
     private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_LOG_AUTO_SCROLL = "log_auto_scroll"
 
     const val THEME_FOLLOW_SYSTEM = 0
     const val THEME_LIGHT = 1
@@ -31,6 +32,11 @@ object Prefs {
     var autoRefresh: Boolean
         get() = sp().getBoolean(KEY_AUTO_REFRESH, true)
         set(v) = sp().edit().putBoolean(KEY_AUTO_REFRESH, v).apply()
+
+    /** 运行日志页刷新后是否自动滚动到最新内容 */
+    var logAutoScroll: Boolean
+        get() = sp().getBoolean(KEY_LOG_AUTO_SCROLL, true)
+        set(v) = sp().edit().putBoolean(KEY_LOG_AUTO_SCROLL, v).apply()
 
     var themeMode: Int
         get() = sp().getInt(KEY_THEME_MODE, THEME_FOLLOW_SYSTEM)
