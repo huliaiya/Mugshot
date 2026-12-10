@@ -35,6 +35,9 @@ class MugshotHook : IXposedHookLoadPackage {
          * 常量直接引用 App 侧定义（const 编译期内联，不会触发类加载），两端不会写岔。
          */
         private const val PROBE_BASE = com.mugshot.app.LspStatus.PROBE_BASE
+
+        /** 字符串形态的探针 op（部分 ROM 的 AppOpsManager 只有字符串重载） */
+        private const val PROBE_OP = com.mugshot.app.LspStatus.PROBE_OP
     }
 
     /** 挂载成功的 Hook 项数；探针要读，必须在回调里可见 */
@@ -101,7 +104,12 @@ class MugshotHook : IXposedHookLoadPackage {
     private fun probeResult(args: Array<out Any?>?): Int? {
         if (args == null || args.size < 3) return null
         val op = args[0]
-        if (!(op is Int && op == OP_NONE)) return null
+        val isProbe = when (op) {
+            is Int -> op == OP_NONE
+            is String -> op == PROBE_OP
+            else -> false
+        }
+        if (!isProbe) return null
         val pkg = args[2] as? String ?: return null
         if (!isMugshot(pkg)) return null
         return PROBE_BASE + apiVersion.coerceIn(0, 999) * 100 + hookedCount.coerceIn(0, 99)

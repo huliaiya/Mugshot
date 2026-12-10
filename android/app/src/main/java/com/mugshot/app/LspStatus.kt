@@ -62,25 +62,39 @@ object LspStatus {
     }
 
     /**
-     * 向 AppOpsService 发一次「op = -1（OP_NONE）、包名 = 本应用」的探针调用。
+     * 向 AppOpsService 发一次「非法 op + 本包名」的探针调用。
      * 没有 Hook 时系统要么抛异常、要么返回 MODE_IGNORED 之类的小整数；
      * 命中 Hook 时返回 PROBE_BASE + apiVersion * 100 + hooks。
+     *
+     * 两条路径都试：字符串 op（客户端会经 strOpToOp 转成 OP_NONE=-1）与直接传 int -1，
+     * 不同 ROM 的 AppOpsManager 重载不一样，哪条能走到 AppOpsService 就用哪条。
      */
+    @Suppress("DEPRECATION")
     private fun probe(ctx: Context): Pair<Int, Int>? {
         val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return null
-        val mode = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                appOps.unsafeCheckOpNoThrow(OP_NONE, Process.myUid(), ctx.packageName)
-            } else {
-                @Suppress("DEPRECATION")
-                appOps.checkOpNoThrow(OP_NONE, Process.myUid(), ctx.packageName)
+        val uid = Process.myUid()
+        val pkg = ctx.packageName
+        val calls: List<() -> Int> = listOf(
+            {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(PROBE_OP, uid, pkg)
+                } else {
+                    appOps.checkOpNoThrow(PROBE_OP, uid, pkg)
+                }
+            },
+            { appOps.checkOpNoThrow(OP_NONE, uid, pkg) },
+        )
+        for (call in calls) {
+            val mode = try {
+                call()
+            } catch (_: Throwable) {
+                continue
             }
-        } catch (_: Throwable) {
-            return null
+            if (mode < PROBE_BASE || mode >= PROBE_BASE + 100_000) continue
+            val v = mode - PROBE_BASE
+            return (v / 100) to (v % 100)
         }
-        if (mode < PROBE_BASE || mode >= PROBE_BASE + 100_000) return null
-        val v = mode - PROBE_BASE
-        return (v / 100) to (v % 100)
+        return null
     }
 
     fun read(ctx: Context): State {
@@ -144,4 +158,7 @@ object LspStatus {
 
     /** AppOpsManager.OP_NONE：非法 op，只用于探针 */
     private const val OP_NONE = -1
+
+    /** 字符串形态的非法 op：部分 ROM 的 AppOpsManager 只有字符串重载 */
+    const val PROBE_OP = "android:mugshot_probe"
 }

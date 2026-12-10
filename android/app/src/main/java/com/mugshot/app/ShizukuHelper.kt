@@ -124,7 +124,8 @@ object ShizukuHelper {
         val now = System.currentTimeMillis()
         if (now - batteryCacheAt < 60_000L) return batteryCache
         batteryCacheAt = now
-        batteryCache = -1        if (!hasPermission()) return batteryCache
+        batteryCache = -1
+        if (!hasPermission()) return batteryCache
         val (code, out) = shell("dumpsys battery")
         if (code != 0) return batteryCache
         val m = Regex("""level:\s*(\d{1,3})""").find(out) ?: return batteryCache
