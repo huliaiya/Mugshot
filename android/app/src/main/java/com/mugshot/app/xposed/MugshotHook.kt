@@ -38,6 +38,9 @@ class MugshotHook : IXposedHookLoadPackage {
 
         /** 字符串形态的探针 op（部分 ROM 的 AppOpsManager 只有字符串重载） */
         private const val PROBE_OP = com.mugshot.app.LspStatus.PROBE_OP
+
+        /** 探针专用包名：系统里不存在，App 用它发探针，Hook 只对它回传状态 */
+        private const val PROBE_PKG = com.mugshot.app.LspStatus.PROBE_PKG
     }
 
     /** 挂载成功的 Hook 项数；探针要读，必须在回调里可见 */
@@ -103,15 +106,18 @@ class MugshotHook : IXposedHookLoadPackage {
      */
     private fun probeResult(args: Array<out Any?>?): Int? {
         if (args == null || args.size < 3) return null
+        val pkg = args[2] as? String ?: return null
         val op = args[0]
-        val isProbe = when (op) {
-            is Int -> op == OP_NONE
-            is String -> op == PROBE_OP
+        // 路径 1：合法 op + 探针专用包名（系统里不存在，不会干扰任何真实权限判定）
+        // 路径 2：本包名 + 非法 op（客户端 strOpToOp 后变成 OP_NONE）
+        val isProbe = when {
+            pkg == PROBE_PKG -> true
+            !isMugshot(pkg) -> false
+            op is Int -> op == OP_NONE
+            op is String -> op == PROBE_OP
             else -> false
         }
         if (!isProbe) return null
-        val pkg = args[2] as? String ?: return null
-        if (!isMugshot(pkg)) return null
         return PROBE_BASE + apiVersion.coerceIn(0, 999) * 100 + hookedCount.coerceIn(0, 99)
     }
 

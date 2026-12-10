@@ -62,12 +62,13 @@ object LspStatus {
     }
 
     /**
-     * 向 AppOpsService 发一次「非法 op + 本包名」的探针调用。
-     * 没有 Hook 时系统要么抛异常、要么返回 MODE_IGNORED 之类的小整数；
-     * 命中 Hook 时返回 PROBE_BASE + apiVersion * 100 + hooks。
+     * 向 AppOpsService 发探针调用，命中 Hook 时返回 PROBE_BASE + apiVersion * 100 + hooks。
      *
-     * 两条路径都试：字符串 op（客户端会经 strOpToOp 转成 OP_NONE=-1）与直接传 int -1，
-     * 不同 ROM 的 AppOpsManager 重载不一样，哪条能走到 AppOpsService 就用哪条。
+     * 两条路径都试（不同 ROM 的 AppOpsManager 重载不一样，哪条能走到 AppOpsService 就用哪条）：
+     *  1. 合法 op + 不存在的包名 PROBE_PKG：op 合法，客户端不会拦；这个包名永远不存在，
+     *     所以不会干扰任何真实权限判定。
+     *  2. 非法字符串 op + 本包名：客户端经 strOpToOp 转成 OP_NONE(-1) 后照常走 IPC。
+     * 没有 Hook 时系统返回 MODE_IGNORED 之类的小整数（或抛异常），不会落到 PROBE_BASE 之上。
      */
     @Suppress("DEPRECATION")
     private fun probe(ctx: Context): Pair<Int, Int>? {
@@ -77,12 +78,18 @@ object LspStatus {
         val calls: List<() -> Int> = listOf(
             {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, PROBE_PKG)
+                } else {
+                    appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, uid, PROBE_PKG)
+                }
+            },
+            {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     appOps.unsafeCheckOpNoThrow(PROBE_OP, uid, pkg)
                 } else {
                     appOps.checkOpNoThrow(PROBE_OP, uid, pkg)
                 }
             },
-            { appOps.checkOpNoThrow(OP_NONE, uid, pkg) },
         )
         for (call in calls) {
             val mode = try {
@@ -156,9 +163,9 @@ object LspStatus {
         return "$head\n框架：$manager\n使用情况访问：$usage$stamp"
     }
 
-    /** AppOpsManager.OP_NONE：非法 op，只用于探针 */
-    private const val OP_NONE = -1
-
     /** 字符串形态的非法 op：部分 ROM 的 AppOpsManager 只有字符串重载 */
     const val PROBE_OP = "android:mugshot_probe"
+
+    /** 探针专用包名：系统里永远不存在，Hook 只对这个包名回传状态，不干扰任何真实判定 */
+    const val PROBE_PKG = "com.mugshot.lsp.probe"
 }
