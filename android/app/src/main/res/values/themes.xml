@@ -7,4 +7,24 @@
         <item name="android:statusBarColor">@color/glass_bg_top</item>
         <item name="android:windowLightStatusBar">@bool/light_status_bar</item>
     </style>
+
+    <!-- 底部导航选中指示器：药丸形，代替默认的整条目方块水波 -->
+    <style name="MugshotNavIndicator" parent="">
+        <item name="android:width">56dp</item>
+        <item name="android:height">32dp</item>
+        <item name="marginHorizontal">8dp</item>
+        <item name="shapeAppearance">@style/MugshotNavIndicatorShape</item>
+        <item name="android:color">@color/nav_indicator</item>
+    </style>
+
+    <style name="MugshotNavIndicatorShape" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">50%</item>
+    </style>
+
+    <!-- 选中与未选中用同一套文字外观：缩放系数为 1、位移为 0，切换时图标和文字都不再跳动 -->
+    <style name="MugshotNavLabel" parent="TextAppearance.MaterialComponents.Caption">
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">normal</item>
+    </style>
 </resources>
