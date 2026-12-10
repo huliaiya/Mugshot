@@ -1,23 +1,42 @@
 package com.mugshot.app
 
+import android.app.AppOpsManager
 import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.os.SystemClock
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * LSPosed 模块状态。
  *
- * 模块在 system_server 里被框架加载后，会把"已挂载 / Hook 项数 / Xposed API 版本 / 时间"
- * 写进系统属性（persist.mugshot.lsp.*，任何应用都可读），这里只做只读查询；
- * 另外顺带识别本机装了哪个框架管理器及其版本，方便判断是"没装框架"还是"没勾作用域"。
+ * 判定分三层，从可靠到兜底：
+ *  1. 探针（最可靠）：Hook 会在 AppOpsService 里拦截「本包名 + op=-1」这种不可能合法的
+ *     调用，并把 Xposed API 版本与挂载项数编码进返回值。App 主动发一次探针调用，
+ *     拿到约定返回值就说明 Hook 此刻真的在 system_server 里生效，不受属性写入权限、
+ *     重启后残留旧值等影响。
+ *  2. 系统属性 persist.mugshot.lsp.*（兜底）：模块被框架加载时写入；写入可能因 SELinux
+ *     被拒，所以只作辅助，并且必须校验时间戳是「本次开机之后」写的，否则重启后
+ *     会一直显示上次开机留下的"已挂载"。
+ *  3. 框架管理器识别：只用来区分"没装框架"还是"装了但没勾作用域"。
  */
 object LspStatus {
 
+    /** 探针返回值基址：checkOperation 返回 >= 该值的 int 即表示 Hook 生效 */
+    const val PROBE_BASE = 100_000
+
     data class State(
-        val loaded: Boolean,         // 模块是否已被框架加载（已挂载）
-        val hooks: Int,              // 成功挂载的 Hook 项数
-        val apiVersion: Int,         // 框架报告的 Xposed API 版本
-        val updatedAt: Long,         // 模块写入状态的时间（毫秒）
-        val managerName: String,     // 识别到的框架管理器名称，空表示没装
-        val managerVersion: String,  // 管理器版本号
+        val hooked: Boolean,        // 探针命中：Hook 确实在系统进程里生效
+        val apiVersion: Int,        // 探针上报的 Xposed API 版本（未命中时取属性值）
+        val hooks: Int,             // 成功挂载的 Hook 项数
+        val propActive: Boolean,    // 属性里记着"已加载"
+        val propFresh: Boolean,     // 属性是本次开机之后写的
+        val updatedAt: Long,        // 属性写入时间（毫秒）
+        val managerName: String,    // 识别到的框架管理器名称，空表示没装
+        val managerVersion: String, // 管理器版本号
+        val usageAccess: Boolean,   // 使用情况访问当前是否已放行
     )
 
     private val MANAGERS = listOf(
@@ -31,6 +50,8 @@ object LspStatus {
     private const val PROP_VERSION = "persist.mugshot.lsp.version"
     private const val PROP_TIME = "persist.mugshot.lsp.time"
 
+    private val timeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+
     /** 读系统属性（隐藏 API，用反射；读不到时返回空串）。 */
     private fun prop(key: String): String = try {
         val clz = Class.forName("android.os.SystemProperties")
@@ -38,6 +59,28 @@ object LspStatus {
         (m.invoke(null, key, "") as? String).orEmpty()
     } catch (_: Throwable) {
         ""
+    }
+
+    /**
+     * 向 AppOpsService 发一次「op = -1（OP_NONE）、包名 = 本应用」的探针调用。
+     * 没有 Hook 时系统要么抛异常、要么返回 MODE_IGNORED 之类的小整数；
+     * 命中 Hook 时返回 PROBE_BASE + apiVersion * 100 + hooks。
+     */
+    private fun probe(ctx: Context): Pair<Int, Int>? {
+        val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return null
+        val mode = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(OP_NONE, Process.myUid(), ctx.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(OP_NONE, Process.myUid(), ctx.packageName)
+            }
+        } catch (_: Throwable) {
+            return null
+        }
+        if (mode < PROBE_BASE || mode >= PROBE_BASE + 100_000) return null
+        val v = mode - PROBE_BASE
+        return (v / 100) to (v % 100)
     }
 
     fun read(ctx: Context): State {
@@ -53,32 +96,52 @@ object LspStatus {
                 // 没装这个管理器，继续试下一个
             }
         }
+        val hit = probe(ctx)
+        val active = prop(PROP_ACTIVE) == "1"
+        val updatedAt = prop(PROP_TIME).toLongOrNull() ?: 0L
+        // persist.* 会跨重启保留：只有"本次开机之后"写的时间戳才算数
+        val bootAt = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+        val fresh = active && updatedAt >= bootAt
         return State(
-            loaded = prop(PROP_ACTIVE) == "1",
-            hooks = prop(PROP_HOOKS).toIntOrNull() ?: 0,
-            apiVersion = prop(PROP_VERSION).toIntOrNull() ?: 0,
-            updatedAt = prop(PROP_TIME).toLongOrNull() ?: 0L,
+            hooked = hit != null,
+            apiVersion = hit?.first ?: if (fresh) prop(PROP_VERSION).toIntOrNull() ?: 0 else 0,
+            hooks = hit?.second ?: if (fresh) prop(PROP_HOOKS).toIntOrNull() ?: 0 else 0,
+            propActive = active,
+            propFresh = fresh,
+            updatedAt = updatedAt,
             managerName = name,
             managerVersion = version,
+            usageAccess = StatusCollector.hasUsageAccess(ctx),
         )
     }
 
-    /** 一行状态文案：已生效 / 已挂载但没挂上 Hook / 未挂载。 */
+    /** 状态文案：优先按探针结果判定，避免被重启残留的旧属性误导。 */
     fun describe(s: State): String {
         val manager = when {
             s.managerName.isBlank() -> "未安装 LSPosed 管理器"
             s.managerVersion.isBlank() -> "已安装 ${s.managerName}"
             else -> "${s.managerName} ${s.managerVersion}"
         }
-        if (!s.loaded) {
-            return "未挂载：$manager，模块未在「系统」作用域中启用"
-        }
         val api = if (s.apiVersion > 0) "，Xposed API ${s.apiVersion}" else ""
-        val hooks = if (s.hooks > 0) {
-            "已生效：模块已在系统作用域加载，挂载 ${s.hooks} 项 Hook$api（$manager）"
-        } else {
-            "已挂载但未生效：模块已加载，没有挂上 Hook（系统版本可能不兼容）$api（$manager）"
+        val head = when {
+            s.hooked && s.hooks > 0 ->
+                "已生效：Hook 正在系统进程中运行，挂载 ${s.hooks} 项$api"
+            s.hooked ->
+                "已挂载但未生效：Hook 已被系统进程加载，但没有挂上任何方法$api"
+            s.propFresh && s.hooks > 0 ->
+                "已加载：模块本次开机已加载（挂载 ${s.hooks} 项$api），探针未命中，Hook 可能已被系统回收"
+            s.propFresh ->
+                "已挂载但未生效：模块本次开机已加载，没有挂上 Hook（系统版本可能不兼容）$api"
+            s.propActive ->
+                "未挂载：只有上次开机留下的旧记录，本次开机模块没有被框架加载"
+            else ->
+                "未挂载：模块未在「系统」作用域中启用"
         }
-        return hooks
+        val usage = if (s.usageAccess) "已放行" else "需手动授权"
+        val stamp = if (s.updatedAt > 0) "，模块写入于 ${timeFmt.format(Date(s.updatedAt))}" else ""
+        return "$head\n框架：$manager\n使用情况访问：$usage$stamp"
     }
+
+    /** AppOpsManager.OP_NONE：非法 op，只用于探针 */
+    private const val OP_NONE = -1
 }

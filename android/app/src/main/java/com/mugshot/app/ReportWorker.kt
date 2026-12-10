@@ -19,10 +19,12 @@ class ReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         if (!Prefs.consent || !Prefs.isConfigured()) return@withContext Result.success()
         // WS 长连接正常时定时上报足够新鲜，跳过本次 HTTP 兜底，避免每 15 分钟
         // 重复采集 + 建立一次 HTTPS 连接（射频唤醒的主要来源之一）。
-        val fresh = Prefs.lastReportTs > 0 &&
-            System.currentTimeMillis() - Prefs.lastReportTs < 10 * 60_000L
-        if (fresh) {
-            LogStore.log("worker", "WS 上报新鲜（${(System.currentTimeMillis() - Prefs.lastReportTs) / 1000}s 前），跳过 HTTP 兜底")
+        // 新鲜阈值必须大于定时上报间隔（息屏时还会退避到 5 分钟），否则用户把间隔
+        // 调到 10 分钟以上时，Worker 会每 15 分钟都判定"不新鲜"，与 WS 重复上报。
+        val threshold = maxOf(10 * 60_000L, Prefs.reportIntervalSec * 2_000L)
+        val sinceLast = System.currentTimeMillis() - Prefs.lastReportTs
+        if (Prefs.lastReportTs > 0 && sinceLast < threshold) {
+            LogStore.log("worker", "WS 上报新鲜（${sinceLast / 1000}s 前，阈值 ${threshold / 1000}s），跳过 HTTP 兜底")
             return@withContext Result.success()
         }
         try {
@@ -52,6 +54,8 @@ class ReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             val code = conn.responseCode
             conn.disconnect()
             if (code in 200..299) {
+                // 与 WS 通道保持一致：成功后刷新"上次上报时间"，首页显示与去重判断才准确
+                Prefs.lastReportTs = System.currentTimeMillis()
                 LogStore.log("worker", "HTTP 兜底上报成功：" + StatusCollector.describe(applicationContext, snapshot))
                 Result.success()
             } else {

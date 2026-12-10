@@ -119,12 +119,12 @@ object ShizukuHelper {
      * 电量兜底：BatteryManager 与电池广播都读不到时，用 shell 读 dumpsys battery
      * 的 level 字段。结果缓存 1 分钟，避免高频 fork shell 进程。
      */
+    @Synchronized
     fun batteryLevel(): Int {
         val now = System.currentTimeMillis()
         if (now - batteryCacheAt < 60_000L) return batteryCache
         batteryCacheAt = now
-        batteryCache = -1
-        if (!hasPermission()) return batteryCache
+        batteryCache = -1        if (!hasPermission()) return batteryCache
         val (code, out) = shell("dumpsys battery")
         if (code != 0) return batteryCache
         val m = Regex("""level:\s*(\d{1,3})""").find(out) ?: return batteryCache
@@ -148,6 +148,7 @@ object ShizukuHelper {
      *  - 后台仍在最近任务里的应用（多任务界面可切回）也只能从任务栈读到
      * 结果缓存 60 秒，避免每次上报都 fork dumpsys（dumpsys activity 输出较大，频繁调用会明显耗电）。
      */
+    @Synchronized
     fun taskPackages(): TaskPackages {
         val now = System.currentTimeMillis()
         if (now - tasksCacheAt < 60_000L) return tasksCache
@@ -179,6 +180,7 @@ object ShizukuHelper {
      * 判定可见：窗口属性含 isVisible=true，或 mHasSurface=true 且 mViewVisibility=0x0。
      * 结果缓存 60 秒，dumpsys window 输出较大，不宜高频调用。
      */
+    @Synchronized
     fun windowSnapshot(): WindowSnapshot {
         val now = System.currentTimeMillis()
         if (now - winCacheAt < 60_000L) return winCache

@@ -19,9 +19,17 @@ object LogStore {
     private const val MAX_BYTES = 512L * 1024
     private val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
     private val lines = ArrayDeque<String>()
+
+    @Volatile
     private var file: File? = null
     private val lock = Any()
     private var inited = false
+
+    // 落盘专用单线程：调用方包含主线程（手表 BLE 回调、界面点击），
+    // 直接 appendText 会把磁盘 IO 压在 UI 线程上；单线程又能保证写入顺序与调用顺序一致。
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "mugshot-log-io").apply { isDaemon = true }
+    }
 
     /** 本次运行的起点：重启只清"显示"，文件里的历史保留 */
     private var restartMark = 0
@@ -45,24 +53,33 @@ object LogStore {
     }
 
     fun log(tag: String, msg: String) {
-        val line = fmt.format(Date()) + " " + tag + ": " + msg
-        synchronized(lock) {
-            lines.addLast(line)
+        val line = synchronized(lock) {
+            // SimpleDateFormat 非线程安全：格式化必须和 parseTs 一样在锁内进行
+            val l = fmt.format(Date()) + " " + tag + ": " + msg
+            lines.addLast(l)
             while (lines.size > MAX_LINES) {
                 lines.removeFirst()
                 if (restartMark > 0) restartMark--
             }
-            file?.let { f ->
-                try {
-                    if (f.length() > MAX_BYTES) {
-                        pruneLocked()
-                        f.writeText(lines.joinToString("\n") + "\n")
-                    } else {
-                        f.appendText(line + "\n")
-                    }
-                } catch (_: Exception) {
+            l
+        }
+        io.execute { appendLine(line) }
+    }
+
+    /** 单线程里追加一行；超限时整文件重写（读取内存缓冲时加锁） */
+    private fun appendLine(line: String) {
+        val f = file ?: return
+        try {
+            if (f.length() > MAX_BYTES) {
+                val content = synchronized(lock) {
+                    pruneLocked()
+                    lines.joinToString("\n") + "\n"
                 }
+                f.writeText(content)
+            } else {
+                f.appendText(line + "\n")
             }
+        } catch (_: Exception) {
         }
     }
 

@@ -162,7 +162,12 @@ class ReportService : Service(), WsClient.Listener {
         LogStore.log("service", "上报服务停止（isRunning=${isRunning}）")
         WatchManager.removeMeasureListener(measuredListener)
         WatchManager.removeSyncListener(syncedListener)
-        WatchManager.stopAutoSync()
+        // 只有在"用户撤销同意 / 配置被清空"这种真正该停的情况下才停自动同步；
+        // 其余情况（改配置时 stop+start、系统回收服务）保持自动同步继续跑，
+        // 否则设置页开关还开着、实际定时任务却已经停了，状态与界面不一致。
+        if (!Prefs.consent || !Prefs.isConfigured()) {
+            WatchManager.stopAutoSync()
+        }
         wsClient?.stop()
         wsClient = null
         if (activeService === this) activeService = null

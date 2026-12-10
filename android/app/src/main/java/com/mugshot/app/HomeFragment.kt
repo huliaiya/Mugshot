@@ -134,11 +134,15 @@ class HomeFragment : Fragment(), WsClient.Listener {
         val appCtx = requireContext().applicationContext
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                var tick = 0
                 while (isActive) {
                     val s = withContext(Dispatchers.Default) {
                         runCatching { StatusCollector.collect(appCtx) }.getOrNull()
                     }
                     if (s != null && view != null) renderDeviceInfo(appCtx, s)
+                    // LSPosed 模块状态每 15 秒复查一次：重启后框架可能比 App 晚加载，
+                    // 只在 onResume 读一次会一直停在"未挂载"
+                    if (tick++ % 3 == 0) refreshLsp()
                     delay(5000)
                 }
             }

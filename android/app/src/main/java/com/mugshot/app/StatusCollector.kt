@@ -169,17 +169,28 @@ object StatusCollector {
     private fun eventStats(ctx: Context): EventStats {
         val now = System.currentTimeMillis()
         if (now - statsCacheAt < COUNT_CACHE_MS) return statsCache
-        statsCacheAt = now
-        statsCache = EventStats()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return statsCache
-        if (!hasUsageAccess(ctx)) return statsCache
+        val fresh = queryEventStats(ctx, now)
+        // 只有真正取到数据才更新时间戳：权限未授予 / 查询异常时保留旧缓存并允许下次重试，
+        // 否则重启后 Hook 稍晚才生效时，空结果会被钉死 30 分钟。
+        if (fresh != null) {
+            statsCache = fresh
+            statsCacheAt = now
+        }
+        return statsCache
+    }
+
+    /** 返回 null 表示本次没取到（无权限 / 系统不支持 / 查询异常），调用方不得覆盖缓存 */
+    @SuppressLint("WrongConstant")
+    private fun queryEventStats(ctx: Context, now: Long): EventStats? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        if (!hasUsageAccess(ctx)) return null
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return statsCache
+            ?: return null
         val events = try {
             usm.queryEvents(now - 24 * 60 * 60_000L, now)
         } catch (_: Exception) {
             null
-        } ?: return statsCache
+        } ?: return null
 
         val launches = HashMap<String, Long>()
         val lastResume = HashMap<String, Long>()
@@ -225,7 +236,7 @@ object StatusCollector {
         // 至今仍亮屏：把最后一段算到当前时刻
         if (screenOnAt > 0L) screenOnMs += (now - screenOnAt).coerceAtLeast(0L)
 
-        statsCache = EventStats(
+        return EventStats(
             launches = launches,
             lastResumeAt = lastResume,
             screenOnMs = screenOnMs,
@@ -234,7 +245,6 @@ object StatusCollector {
             lastFgClass = lastFgClass,
             lastFgAt = lastFgAt,
         )
-        return statsCache
     }
 
     private var usageCache: List<UsageEntry> = emptyList()
@@ -257,19 +267,29 @@ object StatusCollector {
         // 息屏期间前台时长几乎不变，直接复用旧结果（最长 30 分钟），
         // 避免每次息屏上报都跨进程聚合 24 小时使用数据。
         if (!screenOn && usageCache.isNotEmpty() && now - usageCacheAt < 30 * 60_000L) return usageCache
-        usageCacheAt = now
-        usageCache = emptyList()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return usageCache
-        if (!hasUsageAccess(ctx)) return usageCache
+        val fresh = queryUsage24h(ctx, now)
+        // 同 eventStats：失败时保留旧缓存并允许下次重试，不把空结果钉死
+        if (fresh != null) {
+            usageCache = fresh
+            usageCacheAt = now
+        }
+        return usageCache
+    }
+
+    /** 返回 null 表示本次没取到（无权限 / 系统不支持 / 查询异常），调用方不得覆盖缓存 */
+    @SuppressLint("WrongConstant")
+    private fun queryUsage24h(ctx: Context, now: Long): List<UsageEntry>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        if (!hasUsageAccess(ctx)) return null
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return usageCache
+            ?: return null
         val usage = try {
             usm.queryAndAggregateUsageStats(now - 24 * 60 * 60_000L, now)
         } catch (_: Exception) {
             null
-        } ?: return usageCache
+        } ?: return null
         val stats = eventStats(ctx)
-        usageCache = usage.values
+        return usage.values
             .asSequence()
             .filter { it.totalTimeInForeground > 0 }
             .map {
@@ -284,7 +304,6 @@ object StatusCollector {
             .filter { it.min > 0 }
             .sortedByDescending { it.min }
             .toList()
-        return usageCache
     }
 
     /** 电池：容量、充电状态、充电来源、温度（读不到时 level=-1、tempC=-1） */

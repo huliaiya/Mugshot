@@ -49,13 +49,19 @@ class WsClient(
         private val REPORTER = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "mugshot-report").apply { isDaemon = true }
         }
+
+        // 进程级共享：每个 WsClient 实例各自 new 一个 OkHttpClient 会各带一套
+        // Dispatcher 线程池与连接池，服务/探活客户端反复创建后线程与连接会一直累积。
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS) // websocket 长连接不设读超时
+                .pingInterval(60, TimeUnit.SECONDS)    // OkHttp 协议层 ping，保持 NAT
+                .build()
+        }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS) // websocket 长连接不设读超时
-        .pingInterval(60, TimeUnit.SECONDS)    // OkHttp 协议层 ping，保持 NAT
-        .build()
+    private val client = sharedClient
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -171,8 +177,8 @@ class WsClient(
             reportSeq = 0
             LogStore.log("ws", "已连接 ${maskedUrl()}（HTTP ${response.code}，已发送注册 device_id=${Prefs.deviceId.take(8)}****）")
             backoffIdx = 0
-            startTimers(webSocket)
-            setState(STATE_ONLINE)
+            // 定时器与 ONLINE 状态都等 register_ok：令牌被服务端拒绝时，
+            // 界面不能显示在线，reportNow 也不该提前发送
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -182,7 +188,10 @@ class WsClient(
                 when (msg.optString("type")) {
                     "register_ok" -> {
                         LogStore.log("ws", "注册成功，设备已上线")
-                        setState(STATE_ONLINE)
+                        if (state != STATE_ONLINE) {
+                            startTimers(webSocket)
+                            setState(STATE_ONLINE)
+                        }
                     }
                     "request_report" -> {
                         val rid = msg.optString("request_id")
