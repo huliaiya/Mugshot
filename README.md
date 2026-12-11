@@ -149,6 +149,7 @@ git clone -b atae https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
 | --- | --- | --- |
 | `server_url` | `http://127.0.0.1:8080` | mugshot-server 地址 |
 | `token` | 空 | 统一 Token，须与服务端、App 一致；服务端与 AstrBot 同机时留空会自动读取 |
+| `command_alias` | 空 | 云崽风格别名指令前缀，填写后可用 `#<别名><动作>`（如 `#群主查看 我的手机`）；多个别名用逗号或空格分隔 |
 | `fresh_timeout_ms` | `8000` | 实时刷新等待设备上报的超时（毫秒） |
 | `fresh_cooldown_ms` | `10000` | 同一用户触发实时刷新的冷却（毫秒） |
 | `detail_fresh` | `false` | 「详情」是否也触发实时上报（默认读缓存快照） |
@@ -177,6 +178,10 @@ git clone -b atae https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
 | `/mugshot 帮助` | 指令帮助卡片 |
 
 卡片回复走 AstrBot 的文转图服务，渲染失败时自动降级为纯文本；按钮回调在 QQ 官方、Telegram、飞书、钉钉、Discord、Slack 等平台可用，其他平台降级为文字提示。
+
+配置 `command_alias`（如 `群主`）后可用云崽风格的 `#<别名><动作> [设备名]`，与 `/mugshot <动作>` 等价，例如 `#群主在干嘛`、`#群主查看 我的手机`；多个别名用逗号或空格分隔，`#群主更新` 需要管理员权限。
+
+渲染速度：AstrBot 的 `html_render` 走远程文转图服务（默认 `https://t2i.soulter.top/text2img`，可在 AstrBot 配置 `t2i_endpoint` 换成自建端点），每次都要上传整份 HTML 由远端截图，因此比云崽插件的本地 puppeteer 渲染慢。插件已在模板里带 Shiki 运行时标记，跳过 AstrBot 默认注入的约 1.2MB 脚本；仍觉得慢可把 `random_backdrop_image` 设为 `false` 或自建文转图端点，渲染日志会打印每张卡片耗时。
 
 大模型工具（会话中由模型自动选择调用，无需指令）：
 

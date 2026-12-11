@@ -48,6 +48,13 @@ ADDRESS_PATTERNS = (
 
 _templates: dict[str, str] = {}
 
+# 让 AstrBot 跳过 Shiki 运行时注入的标记（模板里带上这个脚本 id 即不再注入）
+SHIKI_MARKER = '<script id="astrbot-t2i-shiki-runtime"></script>'
+
+# 云崽风格的别名指令：#<别名><动作>。动作顺序与云崽版一致（长动作在前，避免「更新」抢匹配「更新日志」）
+ALIAS_ACTIONS = "用过什么|更新日志|在干嘛|详情|查看|列表|状态|更新|帮助"
+ALIAS_RE = re.compile(rf"^#([^\s]+?)({ALIAS_ACTIONS})([\s\S]*)$")
+
 # fresh 冷却表：按发送者记录上一次触发实时上报的时间，跨消息生效。
 _fresh_cooldown: dict[str, int] = {}
 
@@ -73,12 +80,24 @@ def load_template(name: str) -> str:
     if name not in _templates:
         path = os.path.join(TEMPLATE_DIR, f"{name}.html")
         with open(path, encoding="utf-8") as fp:
-            _templates[name] = fp.read()
+            html = fp.read()
+        # AstrBot 的 html_render 走远程文转图服务，默认会往模板里注入约 1.2MB 的 Shiki
+        # 运行时脚本（astrbot/core/utils/t2i/network_strategy.py 的 inject_shiki_runtime）。
+        # 卡片模板不做代码高亮，带上这个标记即可跳过注入，渲染请求体积从 1MB+ 降到几十 KB。
+        if SHIKI_MARKER not in html:
+            html = html.replace("</body>", f"{SHIKI_MARKER}\n</body>", 1) if "</body>" in html else html + SHIKI_MARKER
+        _templates[name] = html
     return _templates[name]
 
 
 def cmd(action: str) -> str:
     return f"/{COMMAND_GROUP} {action}"
+
+
+def alias_list() -> list[str]:
+    """配置里的别名列表（逗号或空格分隔）；未配置时返回空列表。"""
+    raw = str(plugin_config.get("command_alias") or "")
+    return [item for item in re.split(r"[,，\s]+", raw) if item]
 
 
 def now_ms() -> int:
@@ -141,6 +160,7 @@ class MugshotPlugin(Star):
     # ---------- 渲染与发送 ----------
 
     async def _send(self, event, tpl, data, fallback, rows=None):
+        started = time.monotonic()
         try:
             image = await self.html_render(
                 load_template(tpl),
@@ -148,6 +168,7 @@ class MugshotPlugin(Star):
                 return_url=True,
                 umo=event.unified_msg_origin,
             )
+            logger.info(f"[Mugshot] 渲染 {tpl} 用时 {time.monotonic() - started:.1f}s")
             chain = [Comp.Image.fromURL(image) if image.startswith("http") else Comp.Image.fromFileSystem(image)]
             if rows:
                 chain.extend(rows)
@@ -197,6 +218,9 @@ class MugshotPlugin(Star):
 
     @mugshot.command("帮助")
     async def help(self, event: AstrMessageEvent):
+        yield await self._help(event)
+
+    async def _help(self, event):
         data = {
             "title": "Mugshot 指令帮助",
             "server": plugin_footer(),
@@ -222,11 +246,25 @@ class MugshotPlugin(Star):
                 },
             ],
         }
+        aliases = alias_list()
+        if aliases:
+            data["groups"].append(
+                {
+                    "name": "别名指令",
+                    "list": [
+                        {
+                            "cmd": f"#{alias}<动作>",
+                            "desc": f"与 {cmd('帮助')} 等价，例如 #{alias}查看 我的手机",
+                        }
+                        for alias in aliases
+                    ],
+                }
+            )
         text = "\n\n".join(
             f"{group['name']}：\n" + "\n".join(f"{item['cmd']}  {item['desc']}" for item in group["list"])
             for group in data["groups"]
         )
-        yield await self._send(event, "help", data, ("Mugshot 帮助渲染失败", f"{data['title']}\n{text}"))
+        return await self._send(event, "help", data, ("Mugshot 帮助渲染失败", f"{data['title']}\n{text}"))
 
     @mugshot.command("列表")
     async def device_list(self, event: AstrMessageEvent):
@@ -269,18 +307,19 @@ class MugshotPlugin(Star):
 
     @mugshot.command("更新日志")
     async def plugin_update_log(self, event: AstrMessageEvent):
+        yield await self._update_log(event)
+
+    async def _update_log(self, event):
         try:
             items = await update_log(10)
         except Exception as err:
-            yield await self._render_error(event, "更新日志获取失败", str(err))
-            return
+            return await self._render_error(event, "更新日志获取失败", str(err))
         if not items:
-            yield await self._render_error(
+            return await self._render_error(
                 event, "无法读取更新日志", "未能获取远端提交记录（GitHub API 与本地 git 均不可用）"
             )
-            return
         lines = [f"{item['sha']} {item['time']} {item['message']}" for item in items]
-        yield event.plain_result("【Mugshot】插件最近提交：\n" + "\n".join(lines))
+        return event.plain_result("【Mugshot】插件最近提交：\n" + "\n".join(lines))
 
     @filter.button_action(BUTTON_ACTION)
     async def on_button(self, event: AstrMessageEvent):
@@ -300,6 +339,53 @@ class MugshotPlugin(Star):
             )
         else:
             yield await self._query_and_render(event, device, True, "status", "设备当前状态")
+
+    @filter.regex(ALIAS_RE)
+    async def alias_dispatch(self, event: AstrMessageEvent):
+        """云崽风格别名指令：`#<别名><动作> [设备名]`，别名在插件配置 command_alias 里填。
+
+        正则过滤器不受唤醒前缀约束，所以 `#群主查看` 这类不带唤醒词的写法也能命中；
+        别名未配置或前缀不匹配时直接返回，不影响其他插件。
+        """
+        aliases = alias_list()
+        if not aliases:
+            return
+        match = ALIAS_RE.match(str(event.get_message_str() or "").strip())
+        if not match:
+            return
+        prefix, action = match.group(1), match.group(2)
+        if prefix not in aliases:
+            return
+        arg = (match.group(3) or "").strip()
+
+        if action == "帮助":
+            yield await self._help(event)
+        elif action == "列表":
+            yield await self._device_list(event)
+        elif action == "在干嘛":
+            yield await self._render_all_devices(event, live=True)
+        elif action == "查看":
+            if arg:
+                yield await self._query_and_render(event, arg, True, "status", "设备当前状态")
+            else:
+                yield await self._render_all_devices(event, live=False)
+        elif action == "详情":
+            fresh = bool(plugin_config.get("detail_fresh"))
+            if arg:
+                yield await self._query_and_render(event, arg, fresh, "detail", "设备详情")
+            else:
+                yield await self._render_all_devices(event, live=fresh)
+        elif action == "用过什么":
+            yield await self._usage_stats(event)
+        elif action == "状态":
+            yield await self._server_status(event)
+        elif action == "更新日志":
+            yield await self._update_log(event)
+        elif action == "更新":
+            if not event.is_admin():
+                yield await self._render_error(event, "权限不足", "仅管理员可使用更新指令")
+            else:
+                yield await self._plugin_update(event)
 
     # ---------- 具体实现 ----------
 

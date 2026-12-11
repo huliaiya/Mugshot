@@ -11,6 +11,7 @@ COMMAND_GROUP = "mugshot"
 DEFAULTS = {
     "server_url": "http://127.0.0.1:8080",
     "token": "",
+    "command_alias": "",
     "fresh_timeout_ms": 8000,
     "fresh_cooldown_ms": 10000,
     "detail_fresh": False,

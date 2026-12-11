@@ -10,6 +10,11 @@
     "default": "",
     "secret": true
   },
+  "command_alias": {
+    "type": "string",
+    "description": "云崽风格别名指令前缀，填写后可用 #<别名><动作>（如 #群主查看 我的手机）；多个别名用逗号或空格分隔，留空则只用 /mugshot 指令组",
+    "default": ""
+  },
   "fresh_timeout_ms": {
     "type": "int",
     "description": "实时刷新等待设备上报的超时（毫秒）",
