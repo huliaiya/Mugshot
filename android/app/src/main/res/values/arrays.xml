@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- LSPosed 默认作用域：系统（android）。用户在 LSPosed 里安装本模块后会自动勾选 -->
+<!-- LSPosed 默认作用域：系统框架（system_server）。
+     旧版 LSPosed 里系统框架包名是 android；LSPosed 2.x 部分版本把系统进程条目标为 system，
+     两个都声明，保证两种框架下系统进程都被自动勾选。 -->
 <resources>
     <string-array name="xposed_scope">
         <item>android</item>
+        <item>system</item>
     </string-array>
 </resources>

@@ -21,7 +21,10 @@ import java.lang.reflect.Method
 class MugshotHook : IXposedHookLoadPackage {
 
     companion object {
-        private const val SYSTEM_PACKAGE = "android"
+        // system_server 在不同框架版本里的包名：旧版 LSPosed 记为 android，
+        // LSPosed 2.x 部分版本记为 system。两者都识别为系统进程，避免被作用域过滤掉。
+        private const val SYSTEM_PACKAGE_ANDROID = "android"
+        private const val SYSTEM_PACKAGE_SYSTEM = "system"
         private const val OP_GET_USAGE_STATS = 43 // AppOpsManager.OP_GET_USAGE_STATS（AOSP 固定值）
         private const val OPSTR_GET_USAGE_STATS = "android:get_usage_stats"
         private const val OP_NONE = -1
@@ -42,7 +45,7 @@ class MugshotHook : IXposedHookLoadPackage {
     private var apiVersion = 0
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != SYSTEM_PACKAGE) return
+        if (!isSystemServer(lpparam.packageName)) return
         apiVersion = try {
             XposedBridge.getXposedVersion()
         } catch (_: Throwable) {
@@ -93,6 +96,10 @@ class MugshotHook : IXposedHookLoadPackage {
         publishStatus(actual)
         XposedBridge.log("$TAG 使用情况权限 Hook 已安装（$actual 项，作用域=系统）")
     }
+
+    /** 识别 system_server：兼容旧版 android 与 LSPosed 2.x 的 system 两种包名 */
+    private fun isSystemServer(pkg: String?): Boolean =
+        pkg == SYSTEM_PACKAGE_ANDROID || pkg == SYSTEM_PACKAGE_SYSTEM
 
     /** 探针应答：返回 PROBE_BASE + apiVersion*100 + 实际挂载项数 */
     private fun probeResult(args: Array<out Any?>?): Int? {
