@@ -42,6 +42,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/version", a.handleVersion)
 	mux.HandleFunc("/devices", a.requirePlugin(a.handleDevices))
 	mux.HandleFunc("/status", a.requirePlugin(a.handleStatus))
+	mux.HandleFunc("/measure", a.requirePlugin(a.handleMeasure))
 	mux.HandleFunc("/admin/update_check", a.requirePlugin(a.handleUpdateCheck))
 	mux.HandleFunc("/admin/update", a.requirePlugin(a.handleUpdate))
 	mux.HandleFunc("/admin/config", a.requirePlugin(a.handleAdminConfig))
@@ -736,6 +737,91 @@ func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 		resp["note"] = ""
 	}
 
+	if resp["report"] == nil {
+		resp["data_source"] = "none"
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleMeasure asks a device to trigger a watch measurement (heart rate /
+// blood pressure / SpO2) and waits for the device to report once the result
+// lands. Requires the plugin token.
+//
+//	POST /measure  {"device":"<id|名称>","measure":"heart_rate|blood_pressure|spo2","timeout_ms":5000..180000}
+func (a *API) handleMeasure(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Device    string `json:"device"`
+		Measure   string `json:"measure"`
+		TimeoutMs int    `json:"timeout_ms"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求体解析失败"})
+		return
+	}
+	idOrName := strings.TrimSpace(body.Device)
+	if idOrName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "缺少 device"})
+		return
+	}
+	kind := strings.TrimSpace(body.Measure)
+	label, ok := MeasureKinds[kind]
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "measure 只能是 heart_rate / blood_pressure / spo2"})
+		return
+	}
+
+	view, _, err := a.store.GetDevice(idOrName)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	a.hub.FillOnline([]*DeviceView{view})
+
+	// 测量耗时远长于按需上报：默认 130 秒（设备端测量超时 120 秒），允许 5~180 秒
+	timeout := 130 * time.Second
+	if body.TimeoutMs >= 5000 && body.TimeoutMs <= 180000 {
+		timeout = time.Duration(body.TimeoutMs) * time.Millisecond
+	}
+
+	resp := map[string]any{
+		"ok":            true,
+		"device":        view,
+		"measure":       kind,
+		"measure_label": label,
+		"server_time":   nowMs(),
+	}
+
+	if !view.Online {
+		resp["data_source"] = "cache"
+		resp["report"] = view.LastReport
+		resp["note"] = "设备离线，未下发测量命令"
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	start := time.Now()
+	rep, err := a.hub.RequestMeasure(view.DeviceID, kind, timeout)
+	if err != nil {
+		resp["data_source"] = "cache"
+		resp["note"] = err.Error()
+		resp["report"] = view.LastReport
+		log.Printf("[api] 测量失败 device=%s(%s) measure=%s 等待=%s err=%v",
+			view.DeviceName, maskID(view.DeviceID), kind, time.Since(start).Round(time.Millisecond), err)
+	} else {
+		resp["data_source"] = "live"
+		resp["report"] = rep
+		resp["note"] = ""
+		log.Printf("[api] 测量完成 device=%s(%s) measure=%s 耗时=%s",
+			view.DeviceName, maskID(view.DeviceID), kind, time.Since(start).Round(time.Millisecond))
+		if v2, _, err := a.store.GetDevice(view.DeviceID); err == nil {
+			a.hub.FillOnline([]*DeviceView{v2})
+			resp["device"] = v2
+		}
+	}
 	if resp["report"] == nil {
 		resp["data_source"] = "none"
 	}

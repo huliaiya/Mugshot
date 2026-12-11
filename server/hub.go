@@ -37,6 +37,7 @@ type deviceMsg struct {
 	AppVersion string         `json:"app_version,omitempty"`
 	RequestID  string         `json:"request_id,omitempty"`
 	Reason     string         `json:"reason,omitempty"`
+	Measure    string         `json:"measure,omitempty"`
 	Timestamp  int64          `json:"timestamp,omitempty"`
 	Payload    *ReportPayload `json:"payload,omitempty"`
 }
@@ -137,6 +138,7 @@ type Hub struct {
 	pluginConns map[*PluginConn]struct{}
 	pending     map[string]*pendingRequest
 	freshLast   map[string]int64 // device_id -> last fresh request (ms)
+	measuring   map[string]bool  // device_id -> 是否有在途测量命令
 	reportHits  map[string][]int64
 
 	closed atomic.Bool
@@ -150,6 +152,7 @@ func NewHub(cfg *Config, store *Store) *Hub {
 		pluginConns: map[*PluginConn]struct{}{},
 		pending:     map[string]*pendingRequest{},
 		freshLast:   map[string]int64{},
+		measuring:   map[string]bool{},
 		reportHits:  map[string][]int64{},
 	}
 	return h
@@ -505,6 +508,77 @@ func (h *Hub) RequestReport(deviceID, reason string, timeout time.Duration) (*Re
 	case <-timer.C:
 		log.Printf("[fresh] 等待设备 %s 新鲜上报超时（%s），将降级返回缓存", deviceID, timeout)
 		return nil, fmt.Errorf("设备在 %s 内未响应按需上报", timeout)
+	}
+}
+
+// ---- request_measure ----
+
+// MeasureKinds 设备端支持的测量项：key 为命令值，value 为展示名。
+var MeasureKinds = map[string]string{
+	"heart_rate":     "心率",
+	"blood_pressure": "血压",
+	"spo2":           "血氧",
+}
+
+// RequestMeasure 下发测量命令并等待设备测量完成后带回 request_id 的上报。
+// 不复用按需上报冷却（测量本身耗时可达两分钟），但同一设备同一时刻只允许一个在途测量。
+func (h *Hub) RequestMeasure(deviceID, kind string, timeout time.Duration) (*Report, error) {
+	if _, ok := MeasureKinds[kind]; !ok {
+		return nil, fmt.Errorf("不支持的测量项：%s", kind)
+	}
+	if h.closed.Load() {
+		return nil, ErrDeviceOffline
+	}
+
+	h.mu.Lock()
+	conn := h.deviceConns[deviceID]
+	if conn == nil {
+		h.mu.Unlock()
+		log.Printf("[measure] 设备 %s 离线，无法下发 request_measure", deviceID)
+		return nil, ErrDeviceOffline
+	}
+	if h.measuring[deviceID] {
+		h.mu.Unlock()
+		return nil, errors.New("该设备已有测量在进行中，请等结果返回后再试")
+	}
+	h.measuring[deviceID] = true
+
+	requestID := newRequestID()
+	p := &pendingRequest{deviceID: deviceID, reason: "measure " + kind, ch: make(chan *Report, 1), created: time.Now()}
+	h.pending[requestID] = p
+	sent := conn.trySend(mustJSON(&deviceMsg{
+		Type:      "request_measure",
+		RequestID: requestID,
+		Measure:   kind,
+		Timestamp: nowMs(),
+	}))
+	if !sent {
+		delete(h.pending, requestID)
+		delete(h.measuring, deviceID)
+		h.mu.Unlock()
+		log.Printf("[measure] request_measure 下发失败（连接不可用）device=%s request=%s", deviceID, maskID(requestID))
+		return nil, ErrDeviceOffline
+	}
+	h.mu.Unlock()
+
+	log.Printf("[measure] 已向设备 %s 下发 request_measure（%s）request=%s 等待=%s",
+		deviceID, kind, maskID(requestID), timeout)
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	defer func() {
+		h.mu.Lock()
+		delete(h.pending, requestID)
+		delete(h.measuring, deviceID)
+		h.mu.Unlock()
+	}()
+
+	select {
+	case rep := <-p.ch:
+		return rep, nil
+	case <-timer.C:
+		log.Printf("[measure] 等待设备 %s 测量结果超时（%s）", deviceID, timeout)
+		return nil, fmt.Errorf("设备在 %s 内未完成测量并上报（手表未连接或测量失败）", timeout)
 	}
 }
 

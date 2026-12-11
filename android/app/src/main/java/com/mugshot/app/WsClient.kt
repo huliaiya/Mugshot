@@ -198,6 +198,20 @@ class WsClient(
                         LogStore.log("ws", "收到服务器主动采集请求（request_id=" + (if (rid.isEmpty()) "无" else "已脱敏") + "），立即采集上报")
                         handleRequestReport(webSocket, msg)
                     }
+                    "request_measure" -> {
+                        val rid = msg.optString("request_id")
+                        val kind = msg.optString("measure")
+                        LogStore.log(
+                            "ws",
+                            "收到服务器测量请求（$kind，request_id=" + (if (rid.isEmpty()) "无" else "已脱敏") + "）"
+                        )
+                        val handler = onMeasureRequest
+                        if (handler == null) {
+                            LogStore.log("ws", "测量请求无处转发（上报服务未就绪），忽略")
+                        } else {
+                            handler(kind, rid)
+                        }
+                    }
                     else -> LogStore.log("ws", "忽略服务端消息 type=${msg.optString("type")}")
                 }
             } catch (e: Exception) {
@@ -258,10 +272,18 @@ class WsClient(
     }
 
     /**
+     * 服务端测量命令（request_measure）的转发入口：由上报服务接到后触发手表测量，
+     * 测量结果落地后再用同一个 request_id 上报，服务端据此返回给调用方。
+     */
+    @Volatile
+    var onMeasureRequest: ((kind: String, requestId: String) -> Unit)? = null
+
+    /**
      * 立即上报一次（手表测量完成、刷新按钮等场景）：
      * 未连接时不排队，避免断开期间堆积；下次定时上报仍会带上最新数据。
+     * 带 requestId 时用于响应服务端的测量命令。
      */
-    fun reportNow(reason: String) {
+    fun reportNow(reason: String, requestId: String? = null) {
         val socket = ws
         if (closed || socket == null || state != STATE_ONLINE) {
             LogStore.log("ws", "$reason：服务端未连接，跳过即时上报（下次定时上报会带上最新数据）")
@@ -272,7 +294,7 @@ class WsClient(
             if (closed || socket !== ws) return@execute
             val s = StatusCollector.collect(context)
             lastSnapshot = s
-            sendReport(socket, null, s, reason)
+            sendReport(socket, requestId, s, reason)
         }
     }
 
@@ -299,8 +321,8 @@ class WsClient(
         reportSeq++
         val collectMs = System.currentTimeMillis() - t0
         val kind = when {
-            !requestId.isNullOrEmpty() -> "按需上报(响应服务器要求)"
             !immediateReason.isNullOrEmpty() -> "即时上报($immediateReason)"
+            !requestId.isNullOrEmpty() -> "按需上报(响应服务器要求)"
             else -> "定时上报"
         }
         if (sent) {
