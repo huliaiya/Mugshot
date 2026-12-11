@@ -128,6 +128,11 @@ object StatusCollector {
         return if (missing.isEmpty()) base else "$base | 缺失：${missing.joinToString("；")}"
     }
 
+    /** 最近一次采集结果：跨 Fragment 重建复用，避免回首页时卡片空白再刷新 */
+    @Volatile
+    var lastSnapshot: Snapshot? = null
+        private set
+
     @Synchronized
     fun collect(ctx: Context): Snapshot {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -148,7 +153,7 @@ object StatusCollector {
         val stats = eventStats(ctx)
         val diagnostics = diagnose(ctx, fg.source)
 
-        return Snapshot(
+        val snap = Snapshot(
             screenOn = screenOn,
             foregroundApp = fg.app,
             foregroundPackage = fg.pkg,
@@ -173,6 +178,8 @@ object StatusCollector {
             dataSource = fg.source,
             diagnostics = diagnostics,
         )
+        lastSnapshot = snap
+        return snap
     }
 
     // ---- 前台 / 可见应用解析 ----

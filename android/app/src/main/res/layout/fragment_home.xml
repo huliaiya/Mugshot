@@ -83,6 +83,8 @@
             <include layout="@layout/view_info_row" android:id="@+id/row_network" />
             <include layout="@layout/view_info_row" android:id="@+id/row_screen" />
             <include layout="@layout/view_info_row" android:id="@+id/row_foreground" />
+            <include layout="@layout/view_info_row" android:id="@+id/row_visible" />
+            <include layout="@layout/view_info_row" android:id="@+id/row_background" />
             <include layout="@layout/view_info_row" android:id="@+id/row_device_model" />
             <include layout="@layout/view_info_row" android:id="@+id/row_android_ver" />
             <include layout="@layout/view_info_row" android:id="@+id/row_device_name" />

@@ -137,6 +137,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
         view.findViewById<Button>(R.id.btn_battery).setOnClickListener { VendorHelper.requestIgnoreBatteryOptimizations(requireActivity()) }
         view.findViewById<Button>(R.id.btn_autostart).setOnClickListener { VendorHelper.openAutostartSettings(requireActivity()) }
 
+        // 先回显最近一次缓存，避免卡片空白；后台轮询随后刷新为最新数据
+        renderCached()
+
         // 设备信息 5 秒轮询刷新：采集放到后台线程，主线程只负责渲染，
         // 避免 UsageStats 跨进程查询阻塞 UI（滚动/点击卡顿的主要来源）。
         // repeatOnLifecycle(RESUMED)：页面不可见（切后台/切页）时自动停止轮询，省电。
@@ -166,6 +169,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         super.onResume()
         // 回到前台时 Root / Shizuku 授权状态可能在系统侧变化，清空缓存重新探测
         StatusCollector.invalidateCaches()
+        renderCached()
         refreshPermPanel()
         refreshShizuku()
         refreshLsp()
@@ -237,6 +241,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
         setRow(R.id.row_network, R.string.label_network, networkText(s.networkType, s.networkDetail))
         setRow(R.id.row_screen, R.string.label_screen, getString(if (s.screenOn) R.string.value_screen_on else R.string.value_screen_off))
         setRow(R.id.row_foreground, R.string.label_foreground, foregroundText(ctx, s))
+        val visible = s.foregroundApps.filter { it.second != s.foregroundPackage }
+        setRow(R.id.row_visible, R.string.label_visible, appsText(visible))
+        setRow(R.id.row_background, R.string.label_background, appsText(s.backgroundApps))
         setRow(R.id.row_device_model, R.string.label_device_model, s.deviceModel.ifBlank { getString(R.string.value_unknown) })
         setRow(R.id.row_android_ver, R.string.label_android_ver, "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         setRow(R.id.row_device_name, R.string.label_device_name, Prefs.deviceName)
@@ -259,6 +266,17 @@ class HomeFragment : Fragment(), WsClient.Listener {
             !s.screenOn -> "未获取（息屏中）"
             else -> getString(R.string.value_unknown)
         }
+    }
+
+    /** 小窗 / 后台应用列表：最多展示 3 个，其余省略；拿不到显示 — */
+    private fun appsText(apps: List<Pair<String, String>>): String {
+        if (apps.isEmpty()) return DASH
+        return apps.take(3).joinToString("、") { it.first.ifBlank { it.second } }
+    }
+
+    /** 回显最近一次缓存：Fragment 重建后先渲染旧数据，避免卡片空白再刷新 */
+    private fun renderCached() {
+        StatusCollector.lastSnapshot?.let { renderDeviceInfo(requireContext(), it) }
     }
 
     private fun setRow(rowId: Int, labelRes: Int, value: String) {
