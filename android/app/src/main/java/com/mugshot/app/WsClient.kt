@@ -245,7 +245,11 @@ class WsClient(
             }
             lastRequestTs = now
             if (!StatusCollector.hasUsageAccess(context)) {
-                LogStore.log("ws", "提示：未授予「使用情况访问权限」，前台应用字段将为空；可到 设置→使用情况访问 授权")
+                LogStore.log(
+                    "ws",
+                    "提示：未授予「使用情况访问权限」，前台应用字段可能为空；可到 设置→使用情况访问 授权。" +
+                        "当前可用获取方式：${StatusCollector.describeUsageSources(context)}"
+                )
             }
             val snapshot = StatusCollector.collect(context)
             lastSnapshot = snapshot

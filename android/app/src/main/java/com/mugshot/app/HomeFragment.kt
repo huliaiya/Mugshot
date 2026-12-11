@@ -238,7 +238,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         if (s.foregroundApp.isNotBlank()) return s.foregroundApp
         if (s.foregroundPackage.isNotBlank()) return s.foregroundPackage
         return when {
-            !StatusCollector.hasUsageAccess(ctx) -> "未获取（需授权“使用情况访问”）"
+            StatusCollector.usageSources(ctx).isEmpty() -> "未获取（需授权“使用情况访问”或 Shizuku）"
             !s.screenOn -> "未获取（息屏中）"
             else -> getString(R.string.value_unknown)
         }
@@ -323,7 +323,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
     private fun refreshLsp() {
         if (view == null) return
         val ctx = requireContext().applicationContext
-        lspStatus.text = LspStatus.describe(LspStatus.read(ctx))
+        lspStatus.text = LspStatus.describe(LspStatus.read(ctx)) +
+            "\n应用使用获取方式：${StatusCollector.describeUsageSources(ctx)}"
     }
 
     private fun onShizukuClicked() {
