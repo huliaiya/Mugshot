@@ -324,7 +324,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
         if (view == null) return
         val ctx = requireContext().applicationContext
         lspStatus.text = LspStatus.describe(LspStatus.read(ctx)) +
-            "\n应用使用获取方式：${StatusCollector.describeUsageSources(ctx)}"
+            "\n应用使用获取方式：${StatusCollector.describeUsageSources(ctx)}" +
+            if (UsageAccessibilityService.isEnabled(ctx)) ""
+            else "\n统计接口查不到数据时，可在 设置→无障碍 启用「Mugshot 应用使用辅助」兜底识别前台应用"
     }
 
     private fun onShizukuClicked() {

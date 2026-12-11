@@ -187,4 +187,8 @@
     <string name="theme_follow">跟随系统</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
+
+    <!-- 无障碍兜底服务 -->
+    <string name="accessibility_service_label">Mugshot 应用使用辅助</string>
+    <string name="accessibility_service_desc">系统统计接口查不到应用使用数据时，用窗口状态变化识别当前前台应用。只读取应用包名，不读取窗口内容，也不执行任何点击或手势。</string>
 </resources>

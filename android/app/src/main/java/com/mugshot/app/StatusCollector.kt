@@ -194,10 +194,12 @@ object StatusCollector {
         var lastFgClass = ""
         var lastFgAt = 0L
         var lastResumed = ""
+        var rawEvents = 0
         val ev = UsageEvents.Event()
         try {
             while (events.hasNextEvent()) {
                 events.getNextEvent(ev)
+                rawEvents++
                 val type = ev.eventType
                 val p = ev.packageName
                 if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
@@ -232,7 +234,7 @@ object StatusCollector {
         // 事件流一条都没读到：权限位也没放行时视为「这次没取到」，不覆盖缓存，
         // 避免重启后 Hook / 授权稍晚生效时空结果被钉死 30 分钟。
         if (launches.isEmpty() && lastResume.isEmpty()) {
-            logUsageEmpty(ctx, "事件流 24 小时内没有任何活动事件")
+            logUsageEmpty(ctx, "事件流 24 小时内没有任何活动事件（原始事件数=$rawEvents）")
             if (!hasUsageAccess(ctx)) return null
         }
 
@@ -398,7 +400,7 @@ object StatusCollector {
 
     /**
      * 返回 (应用名, 包名)。按可用性依次尝试：事件流最后一次 ACTIVITY_RESUMED →
-     * Shizuku dumpsys → 最近 5 分钟使用时长最高的应用，谁先有结果用谁，都拿不到才返回空串。
+     * 无障碍窗口事件 → Shizuku dumpsys → 最近使用统计，谁先有结果用谁，都拿不到才返回空串。
      * 事件解析需要 API 29+（Event 的 getter 是 29 才加入的，minSdk 26 的
      * 低版本设备上调用会 NoSuchMethodError），低版本直接走后面的兜底。
      */
@@ -414,9 +416,13 @@ object StatusCollector {
         val now = System.currentTimeMillis()
         // 依次尝试各条获取方式，谁先给出结果就用谁（而不是先问权限再决定走哪条）：
         //  1. 使用情况事件流里最后一次 ACTIVITY_RESUMED（最准）
-        //  2. Shizuku 读 dumpsys（只依赖 Shizuku 授权，与使用情况权限无关）
-        //  3. 最近 5 分钟使用时长最高的应用（事件流为空 / 低版本时兜底）
+        //  2. 无障碍窗口事件（统计接口查不到数据时的兜底，需用户启用无障碍服务）
+        //  3. Shizuku 读 dumpsys（只依赖 Shizuku 授权，与使用情况权限无关）
+        //  4. 最近使用统计（事件流为空 / 低版本时兜底）
         var pkg = lastResumedPackage(ctx, now)
+        if (pkg.isEmpty() && UsageAccessibilityService.isEnabled(ctx)) {
+            pkg = UsageAccessibilityService.recentPackage()
+        }
         if (pkg.isEmpty() && ShizukuHelper.hasPermission()) {
             pkg = ShizukuHelper.dumpsysForegroundPackage()
         }
@@ -532,8 +538,11 @@ object StatusCollector {
             }
         }
         stats?.asSequence()
-            ?.filter { it.lastTimeUsed > 0 && it.totalTimeInForeground > 0 }
-            ?.sortedByDescending { it.lastTimeUsed }
+            ?.filter { it.lastTimeUsed > 0 || it.totalTimeInForeground > 0 }
+            ?.sortedWith(
+                compareByDescending<android.app.usage.UsageStats> { it.lastTimeUsed }
+                    .thenByDescending { it.totalTimeInForeground }
+            )
             ?.take(20)
             ?.forEach { st ->
                 val pkg = st.packageName ?: return@forEach
@@ -582,7 +591,8 @@ object StatusCollector {
     private fun queryEvents(ctx: Context, begin: Long, end: Long): UsageEvents? = try {
         (ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager)
             ?.queryEvents(begin, end)
-    } catch (_: Throwable) {
+    } catch (err: Throwable) {
+        lastQueryError = "${err.javaClass.simpleName}: ${err.message}"
         null
     }
 
@@ -621,6 +631,8 @@ object StatusCollector {
             var best = ""
             var bestTime = 0L
             var bestFg = 0L
+            var bestByFg = ""
+            var bestFgOnly = 0L
             for (s in stats) {
                 val used = s.lastTimeUsed
                 // API 28+ 有前台使用时长；更低版本只能用最近使用时间
@@ -630,8 +642,14 @@ object StatusCollector {
                     bestFg = fg
                     best = s.packageName ?: ""
                 }
+                // 个别 ROM 不填 lastTimeUsed（恒为 0），只能按前台使用时长挑
+                if (fg > bestFgOnly) {
+                    bestFgOnly = fg
+                    bestByFg = s.packageName ?: ""
+                }
             }
             if (best.isNotEmpty() && bestTime > 0L) return best
+            if (bestByFg.isNotEmpty() && bestFgOnly > 0L) return bestByFg
         }
         return ""
     }
@@ -706,21 +724,30 @@ object StatusCollector {
     @Volatile
     private var usageEmptyLoggedAt = 0L
 
+    /** 最近一次统计查询抛出的异常（用于运行日志定位 ROM 侧限制） */
+    @Volatile
+    private var lastQueryError: String = ""
+
     /**
      * 查询返回空时记一条运行日志（5 分钟最多一条），便于确认是不是 ROM 侧
-     * 「权限已放行但查不到数据」的情况；带上当前探测到的可用方式。
+     * 「权限已放行但查不到数据」的情况；带上权限位、异常与当前探测到的可用方式。
      */
     private fun logUsageEmpty(ctx: Context, what: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - usageEmptyLoggedAt in 0 until 300_000L) return
         usageEmptyLoggedAt = now
-        LogStore.log("usage", "查询为空：$what；可用获取方式：${describeUsageSources(ctx)}")
+        val err = if (lastQueryError.isBlank()) "" else "；异常=$lastQueryError"
+        LogStore.log(
+            "usage",
+            "查询为空：$what；权限位=${usageOpMode(ctx)}$err；可用获取方式：${describeUsageSources(ctx)}"
+        )
     }
 
     /** 获取应用使用信息的几种方式；采集时谁实际可用就用谁 */
     enum class UsageSource(val label: String) {
         USAGE_EVENTS("使用情况事件流"),
         USAGE_STATS("使用情况时长统计"),
+        ACCESSIBILITY("无障碍窗口事件"),
         SHIZUKU_DUMPSYS("Shizuku dumpsys"),
     }
 
@@ -756,6 +783,7 @@ object StatusCollector {
             }
             if (opAllowed || !stats.isNullOrEmpty()) out += UsageSource.USAGE_STATS
         }
+        if (UsageAccessibilityService.isEnabled(ctx)) out += UsageSource.ACCESSIBILITY
         if (ShizukuHelper.hasPermission()) out += UsageSource.SHIZUKU_DUMPSYS
         sourcesCache = out
         sourcesAt = now
