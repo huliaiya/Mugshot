@@ -215,9 +215,44 @@ object ShizukuHelper {
         if (!hasPermission()) return ""
         val (code, out) = shell("dumpsys activity activities")
         if (code != 0 || out.isEmpty()) return ""
-        val re = Regex(
-            """(?:mResumedActivity|topResumedActivity|mFocusedApp)[^\n]*?([A-Za-z][\w.]*\.[\w.]+)/""",
-        )
-        return re.find(out)?.groupValues?.get(1) ?: ""
+        val focus = AppStateParser.parseFocus(out, "")
+        return focus.packageName.ifBlank {
+            val re = Regex(
+                """(?:mResumedActivity|topResumedActivity|mFocusedApp)[^\n]*?([A-Za-z][\w.]*\.[\w.]+)/""",
+            )
+            re.find(out)?.groupValues?.get(1) ?: ""
+        }
+    }
+
+    /** 当前存活的第三方应用进程（Shell 身份读 dumpsys/ps）；不含最近任务记录 */
+    @Synchronized
+    fun runningPackages(ctx: Context): List<String> {
+        val now = System.currentTimeMillis()
+        if (now - processesCacheAt < 60_000L) return processesCache
+        processesCacheAt = now
+        if (!hasPermission()) {
+            processesCache = emptyList()
+            return processesCache
+        }
+        val (pCode, procs) = shell("dumpsys activity processes")
+        val (psCode, ps) = shell("ps -A")
+        processesCache = if (pCode == 0 || psCode == 0) {
+            AppStateParser.parseRunningPackages(
+                if (pCode == 0) procs else null,
+                if (psCode == 0) ps else null,
+                installedPackages(ctx),
+            )
+        } else emptyList()
+        return processesCache
+    }
+
+    private var processesCacheAt = 0L
+    private var processesCache: List<String> = emptyList()
+
+    private fun installedPackages(ctx: Context): Set<String> = try {
+        ctx.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+            .map { it.packageName }.toSet()
+    } catch (_: Exception) {
+        emptySet()
     }
 }

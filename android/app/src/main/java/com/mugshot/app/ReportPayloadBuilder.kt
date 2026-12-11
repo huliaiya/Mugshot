@@ -18,6 +18,14 @@ object ReportPayloadBuilder {
             }
             put("foreground_apps", arr)
         }
+        if (s.dataSource.isNotBlank()) put("data_source", s.dataSource)
+        if (s.backgroundProcesses.isNotEmpty()) {
+            val procArr = JSONArray()
+            for ((label, pkg) in s.backgroundProcesses) {
+                procArr.put(JSONObject().put("app", label).put("package", pkg))
+            }
+            put("background_processes", procArr)
+        }
         if (s.usage24h.isNotEmpty()) {
             val usageArr = JSONArray()
             for (u in s.usage24h) {

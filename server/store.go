@@ -108,27 +108,29 @@ type WatchInfo struct {
 // automatically by the Android app; nothing beyond what the feature needs is
 // ever uploaded (no user input, no screen text, no clipboard).
 type ReportPayload struct {
-	ForegroundPackage  string              `json:"foreground_package,omitempty"`
-	ForegroundApp      string              `json:"foreground_app,omitempty"`
-	ForegroundActivity string              `json:"foreground_activity,omitempty"` // current focused activity (pkg/class)
-	ForegroundApps     []ForegroundAppInfo `json:"foreground_apps,omitempty"`     // multi-window visible apps, focused first
-	BackgroundApps     []ForegroundAppInfo `json:"background_apps,omitempty"`     // recently used, not on screen (top 5)
-	Usage24h           []UsageApp          `json:"usage_24h,omitempty"`           // per-app foreground time, trailing 24h, all apps
-	ForegroundSinceMs  int64               `json:"foreground_since_ms,omitempty"` // 当前前台应用进入前台的时间戳
-	ScreenOn24hMin     int64               `json:"screen_on_24h_min,omitempty"`   // 最近 24 小时亮屏时长（分钟）
-	UnlockCount24h     int64               `json:"unlock_count_24h,omitempty"`    // 最近 24 小时解锁次数
-	LaunchCount24h     int64               `json:"launch_count_24h,omitempty"`    // 最近 24 小时应用打开总次数
-	ScreenOn           bool                `json:"screen_on"`
-	BatteryLevel       int                 `json:"battery_level"`            // 0-100, -1 unknown
-	BatteryTempC       float64             `json:"battery_temp_c,omitempty"` // battery temperature, celsius
-	BatteryStatus      string              `json:"battery_status"`           // charging|full|discharging|unknown
-	Charging           bool                `json:"charging"`
-	ChargingSource     string              `json:"charging_source"` // ac|usb|wireless|none
-	NetworkType        string              `json:"network_type"`    // wifi|mobile|none
-	NetworkDetail      string              `json:"network_detail,omitempty"`
-	DeviceModel        string              `json:"device_model,omitempty"`
-	AppVersion         string              `json:"app_version,omitempty"`
-	Watch              *WatchInfo          `json:"watch,omitempty"` // 已开启的手表同步数据
+	ForegroundPackage   string              `json:"foreground_package,omitempty"`
+	ForegroundApp       string              `json:"foreground_app,omitempty"`
+	ForegroundActivity  string              `json:"foreground_activity,omitempty"`  // current focused activity (pkg/class)
+	ForegroundApps      []ForegroundAppInfo `json:"foreground_apps,omitempty"`      // multi-window visible apps, focused first
+	BackgroundApps      []ForegroundAppInfo `json:"background_apps,omitempty"`      // recently used, not on screen (top 5)
+	BackgroundProcesses []ForegroundAppInfo `json:"background_processes,omitempty"` // live third-party processes (root/shizuku)
+	DataSource          string              `json:"data_source,omitempty"`          // final source used for foreground: root/shizuku/accessibility/usage_events/usage_stats
+	Usage24h            []UsageApp          `json:"usage_24h,omitempty"`            // per-app foreground time, trailing 24h, all apps
+	ForegroundSinceMs   int64               `json:"foreground_since_ms,omitempty"`  // 当前前台应用进入前台的时间戳
+	ScreenOn24hMin      int64               `json:"screen_on_24h_min,omitempty"`    // 最近 24 小时亮屏时长（分钟）
+	UnlockCount24h      int64               `json:"unlock_count_24h,omitempty"`     // 最近 24 小时解锁次数
+	LaunchCount24h      int64               `json:"launch_count_24h,omitempty"`     // 最近 24 小时应用打开总次数
+	ScreenOn            bool                `json:"screen_on"`
+	BatteryLevel        int                 `json:"battery_level"`            // 0-100, -1 unknown
+	BatteryTempC        float64             `json:"battery_temp_c,omitempty"` // battery temperature, celsius
+	BatteryStatus       string              `json:"battery_status"`           // charging|full|discharging|unknown
+	Charging            bool                `json:"charging"`
+	ChargingSource      string              `json:"charging_source"` // ac|usb|wireless|none
+	NetworkType         string              `json:"network_type"`    // wifi|mobile|none
+	NetworkDetail       string              `json:"network_detail,omitempty"`
+	DeviceModel         string              `json:"device_model,omitempty"`
+	AppVersion          string              `json:"app_version,omitempty"`
+	Watch               *WatchInfo          `json:"watch,omitempty"` // 已开启的手表同步数据
 }
 
 // Report is one status submission.

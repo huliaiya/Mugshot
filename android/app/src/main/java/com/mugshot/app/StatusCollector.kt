@@ -5,7 +5,6 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
@@ -14,11 +13,17 @@ import android.os.PowerManager
 import android.telephony.TelephonyManager
 
 /**
- * 设备状态采集：
- *  - 前台应用：UsageStatsManager 查询最近事件流，取最后一次 ACTIVITY_RESUMED（需"使用情况访问权限"）
- *  - 屏幕状态：PowerManager.isInteractive
- *  - 电池：BatteryManager 容量 + ACTION_BATTERY_CHANGED 粘性广播（充电状态/来源）
- *  - 网络：ConnectivityManager 活动网络能力（Wi-Fi / 移动数据 / 无）
+ * 设备状态采集。
+ *
+ * 采集渠道按优先级互相独立、自动降级、互为补充：
+ *  1. Root（dumpsys activity / window / processes、ps）
+ *  2. Shizuku（shell 身份 dumpsys）
+ *  3. 无障碍窗口事件
+ *  4. UsageEvents 生命周期事件（短时窗口，避免陈旧事件冒充当前前台）
+ *  5. UsageStats 最近使用统计（历史兜底）
+ *
+ * 权限位是否具备与数据源是否真的取到数据是两件事：诊断信息里分别展示，
+ * 不允许 AppOps 放行就把一条实际返回空的数据源标记为可用。
  */
 object StatusCollector {
 
@@ -27,13 +32,17 @@ object StatusCollector {
     private const val USAGE_CACHE_MS = 2 * 60_000L
     private const val COUNT_CACHE_MS = 30 * 60_000L
 
+    /** 前台事件流有效窗口：超过这个时长的 RESUMED 视为陈旧，不再当作当前前台 */
+    private const val FRESH_EVENT_WINDOW_MS = 90_000L
+
     data class Snapshot(
         val screenOn: Boolean,
         val foregroundApp: String,
         val foregroundPackage: String,
         val foregroundApps: List<Pair<String, String>>, // 分屏/小窗等同时可见的应用，焦点在前，最多 5 个
-        val foregroundActivity: String,                 // 焦点 Activity（package/class），Shizuku 授权或事件流可得
-        val backgroundApps: List<Pair<String, String>>, // 最近 30 分钟内用过、当前不在前台的运行中应用，最多 5 个
+        val foregroundActivity: String,                 // 焦点 Activity（package/class）
+        val backgroundApps: List<Pair<String, String>>, // 最近用过、当前不在前台的应用（历史兜底）
+        val backgroundProcesses: List<Pair<String, String>>, // 当前存活的第三方应用进程（Root/Shizuku）
         val batteryLevel: Int,
         val batteryStatus: String,   // charging | full | discharging | unknown
         val charging: Boolean,
@@ -43,14 +52,18 @@ object StatusCollector {
         val networkDetail: String,
         val deviceModel: String,
         val appVersion: String,
-        val usage24h: List<UsageEntry> = emptyList(), // 最近 24 小时各应用前台时长（top 8，30 秒缓存）
-        val foregroundSinceMs: Long = 0L,             // 当前前台应用最近一次进入前台的时间戳，0 表示未知
-        val screenOn24hMin: Long = 0L,                // 最近 24 小时亮屏时长（分钟）
-        val unlockCount24h: Long = 0L,                // 最近 24 小时解锁次数
-        val launchCount24h: Long = 0L,                // 最近 24 小时应用打开总次数
+        val usage24h: List<UsageEntry> = emptyList(),
+        val foregroundSinceMs: Long = 0L,
+        val screenOn24hMin: Long = 0L,
+        val unlockCount24h: Long = 0L,
+        val launchCount24h: Long = 0L,
+        /** 前台应用最终使用的采集渠道：root / shizuku / accessibility / usage_events / usage_stats */
+        val dataSource: String = "",
+        /** 各采集渠道的诊断信息（供首页与运行日志展示） */
+        val diagnostics: List<SourceStatus> = emptyList(),
     )
 
-    /** 24 小时使用条目：包名、应用名、前台分钟数、打开次数（ACTIVITY_RESUMED 计数）、最后使用时间 */
+    /** 24 小时使用条目：包名、应用名、前台分钟数、打开次数、最后使用时间 */
     data class UsageEntry(
         val pkg: String,
         val app: String,
@@ -59,32 +72,43 @@ object StatusCollector {
         val lastUsedAt: Long = 0L,
     )
 
-    /**
-     * 24 小时事件流一次遍历得到的统计（30 分钟缓存）。
-     * 事件流可能有上万条，合并成一次查询既省 CPU 也避免多次跨进程读库。
-     */
-    private data class EventStats(
-        val launches: Map<String, Long> = emptyMap(),   // 包名 -> 打开次数（换应用才算一次）
-        val lastResumeAt: Map<String, Long> = emptyMap(), // 包名 -> 最后一次进入前台时间
-        val screenOnMs: Long = 0L,                        // 亮屏累计时长
-        val unlockCount: Long = 0L,                       // 解锁次数
-        val lastFgPkg: String = "",                       // 最后一次进入前台的包名
-        val lastFgClass: String = "",                     // 对应的 Activity 类名
-        val lastFgAt: Long = 0L,                          // 进入前台的时间戳
+    /** 单个采集渠道的诊断状态。granted=通道/权限是否具备；available=是否真的取到数据。 */
+    data class SourceStatus(
+        val source: String,
+        val granted: Boolean,
+        val available: Boolean,
+        val detail: String,
+        val elapsedMs: Long = 0L,
+        val updatedAt: Long = 0L,
     )
 
-    /**
-     * 采集不到的字段及原因（供日志/界面提示）。空表示所有字段都能采集到。
-     *  - 前台应用：未授予“使用情况访问权限”时返回空；或息屏期间事件流可能为空
-     *  - 电池：部分设备读不到容量时为 -1
-     *  - 网络：无活动网络时为 none
-     */
+    /** 采集渠道标识（与上报 dataSource 对齐） */
+    object Source {
+        const val ROOT = "root"
+        const val SHIZUKU = "shizuku"
+        const val ACCESSIBILITY = "accessibility"
+        const val USAGE_EVENTS = "usage_events"
+        const val USAGE_STATS = "usage_stats"
+    }
+
+    private data class EventStats(
+        val launches: Map<String, Long> = emptyMap(),
+        val lastResumeAt: Map<String, Long> = emptyMap(),
+        val screenOnMs: Long = 0L,
+        val unlockCount: Long = 0L,
+        val lastFgPkg: String = "",
+        val lastFgClass: String = "",
+        val lastFgAt: Long = 0L,
+    )
+
     fun missingFields(ctx: Context, s: Snapshot): List<String> {
         val out = mutableListOf<String>()
         if (s.foregroundApp.isBlank() && s.foregroundPackage.isBlank()) {
-            out += if (usageSources(ctx).isEmpty()) "前台应用：未授予「使用情况访问权限」且无 Shizuku，无法读取"
-            else if (!s.screenOn) "前台应用：息屏期间事件流为空"
-            else "前台应用：最近 5 分钟无前台切换记录"
+            out += when {
+                s.diagnostics.none { it.available } -> "前台应用：所有渠道均无可用数据（Root / Shizuku / 无障碍 / 使用情况访问）"
+                !s.screenOn -> "前台应用：息屏期间事件流为空"
+                else -> "前台应用：最近 90 秒无前台切换记录"
+            }
         }
         if (s.batteryLevel < 0) out += "电池电量：本机读不到容量（部分设备不支持）"
         if (s.batteryStatus == "unknown") out += "充电状态：未知"
@@ -93,24 +117,17 @@ object StatusCollector {
         return out
     }
 
-    /** 一行可读的上报摘要 + 缺失字段说明，供日志与界面共用 */
     fun describe(ctx: Context, s: Snapshot = collect(ctx)): String {
         val missing = missingFields(ctx, s)
         val app = if (s.foregroundApps.size >= 2) s.foregroundApps.joinToString(" / ") { it.first }
         else s.foregroundApp
         val temp = if (s.batteryTempC > 0) String.format("%.1f°C", s.batteryTempC) else "-"
         val base = "app=${app.ifBlank { "-" }} 电量=${if (s.batteryLevel >= 0) "${s.batteryLevel}%" else "-"} " +
-            "温度=$temp 后台=${s.backgroundApps.size} 屏幕=${if (s.screenOn) "亮" else "灭"} 网络=${s.networkType}"
+            "温度=$temp 后台进程=${s.backgroundProcesses.size} 后台=${s.backgroundApps.size} " +
+            "屏幕=${if (s.screenOn) "亮" else "灭"} 网络=${s.networkType} 渠道=${s.dataSource.ifBlank { "-" }}"
         return if (missing.isEmpty()) base else "$base | 缺失：${missing.joinToString("；")}"
     }
 
-    /**
-     * 采集当前设备状态。
-     *
-     * 加 @Synchronized：上报线程（WsClient 采集线程）、首页后台采集协程、WorkManager
-     * 兜底 Worker 会并发调用，而 usageCache/foreground 等缓存字段是普通字段，
-     * 串行化后既避免数据竞争，也避免同一时刻重复做跨进程 UsageStats 查询。
-     */
     @Synchronized
     fun collect(ctx: Context): Snapshot {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -118,31 +135,27 @@ object StatusCollector {
 
         val battery = batteryState(ctx)
         val network = networkState(ctx)
-        val fg = foregroundApp(ctx)
-        // 分屏/小窗里失焦的那半屏应用在事件流里是 ACTIVITY_PAUSED（未 STOPPED），单应用逻辑取不到；
-        // 息屏时不采集（暂停状态会被误判为可见），低版本系统见 visibleApps 内的说明。
-        val fgApps = if (screenOn) visibleApps(ctx) else emptyList()
+
+        val fg = resolveForeground(ctx, screenOn)
+        val visibleApps = if (screenOn) fg.visible else emptyList()
         val bgApps = if (screenOn) {
-            collectBackgroundApps(ctx, fg.second, fgApps.map { it.second }.toSet(), System.currentTimeMillis())
-        } else {
-            emptyList()
-        }
+            collectBackgroundApps(ctx, fg.pkg, visibleApps.map { it.second }.toSet(), System.currentTimeMillis())
+        } else emptyList()
+        val bgProcesses = if (screenOn) {
+            collectRunningProcesses(ctx, fg.pkg, visibleApps.map { it.second }.toSet())
+        } else emptyList()
+
         val stats = eventStats(ctx)
+        val diagnostics = diagnose(ctx, fg.source)
 
         return Snapshot(
             screenOn = screenOn,
-            foregroundApp = fg.first,
-            foregroundPackage = fg.second,
-            foregroundApps = fgApps,
-            // 焦点页面：优先用 Shizuku 的 dumpsys window（最准），否则用事件流里最后一次
-            // ACTIVITY_RESUMED 自带的类名（API 29+，只需"使用情况访问权限"）
-            foregroundActivity = when {
-                !screenOn -> ""
-                ShizukuHelper.hasPermission() -> ShizukuHelper.windowSnapshot().focusActivity
-                stats.lastFgClass.isNotBlank() -> "${stats.lastFgPkg}/${stats.lastFgClass}"
-                else -> ""
-            },
+            foregroundApp = fg.app,
+            foregroundPackage = fg.pkg,
+            foregroundApps = visibleApps,
+            foregroundActivity = fg.activity,
             backgroundApps = bgApps,
+            backgroundProcesses = bgProcesses,
             batteryLevel = battery.level,
             batteryStatus = battery.status,
             charging = battery.status == "charging" || battery.status == "full",
@@ -153,25 +166,228 @@ object StatusCollector {
             deviceModel = Build.MODEL ?: "",
             appVersion = appVersion(ctx),
             usage24h = collectUsage24h(ctx, screenOn),
-            foregroundSinceMs = stats.lastResumeAt[fg.second] ?: 0L,
+            foregroundSinceMs = stats.lastResumeAt[fg.pkg] ?: 0L,
             screenOn24hMin = stats.screenOnMs / 60_000L,
             unlockCount24h = stats.unlockCount,
             launchCount24h = stats.launches.values.sum(),
+            dataSource = fg.source,
+            diagnostics = diagnostics,
         )
     }
 
-    /**
-     * 24 小时事件流一次遍历统计：各应用打开次数、最后进入前台时间、亮屏时长、解锁次数，
-     * 以及最后一次进入前台的包名与 Activity 类名。
-     * 事件流一次 24 小时窗口可能有上万条，缓存 30 分钟；API 29 以下事件 getter 不可用，返回空统计。
-     */
+    // ---- 前台 / 可见应用解析 ----
+
+    private data class FgResult(
+        val app: String,
+        val pkg: String,
+        val activity: String,
+        val visible: List<Pair<String, String>>,
+        val source: String,
+    )
+
+    private fun resolveForeground(ctx: Context, screenOn: Boolean): FgResult {
+        if (!screenOn) return FgResult("", "", "", emptyList(), "")
+
+        // 1. Root：dumpsys 窗口 + Activity，最接近系统真实焦点
+        RootHelper.foreground(ctx)?.let { focus ->
+            val visible = RootHelper.visiblePackages(ctx)
+                .map { appLabel(ctx, it).ifBlank { it } to it }
+            return FgResult(
+                appLabel(ctx, focus.packageName).ifBlank { focus.packageName },
+                focus.packageName,
+                focus.activity,
+                visible,
+                Source.ROOT,
+            )
+        }
+
+        // 2. Shizuku：shell 身份读 dumpsys，不依赖使用情况访问权限
+        if (ShizukuHelper.hasPermission()) {
+            val pkg = ShizukuHelper.dumpsysForegroundPackage()
+            if (pkg.isNotBlank()) {
+                val win = ShizukuHelper.windowSnapshot()
+                val visible = LinkedHashSet(win.visible)
+                visible += ShizukuHelper.taskPackages().visible
+                return FgResult(
+                    appLabel(ctx, pkg).ifBlank { pkg },
+                    pkg,
+                    win.focusActivity,
+                    visible.map { appLabel(ctx, it).ifBlank { it } to it },
+                    Source.SHIZUKU,
+                )
+            }
+        }
+
+        // 3. 无障碍：窗口状态变化事件（统计接口查不到数据时的兜底）
+        val a11y = UsageAccessibilityService.recentPackage()
+        if (a11y.isNotBlank()) {
+            return FgResult(
+                appLabel(ctx, a11y).ifBlank { a11y },
+                a11y,
+                "",
+                emptyList(),
+                Source.ACCESSIBILITY,
+            )
+        }
+
+        // 4. UsageEvents：只接受最近窗口内的 RESUMED，陈旧事件不冒充当前前台
+        val eventPkg = recentFreshResumedPackage(ctx)
+        if (eventPkg.isNotBlank()) {
+            val stats = eventStats(ctx)
+            val cls = stats.lastFgClass.takeIf { stats.lastFgPkg == eventPkg } ?: ""
+            return FgResult(
+                appLabel(ctx, eventPkg).ifBlank { eventPkg },
+                eventPkg,
+                if (cls.isNotBlank()) "$eventPkg/$cls" else "",
+                visibleFromEvents(ctx),
+                Source.USAGE_EVENTS,
+            )
+        }
+
+        // 5. UsageStats：最近使用统计兜底（可能是几分钟前用过的应用，仅作最后手段）
+        val statsPkg = topUsagePackage(ctx, System.currentTimeMillis())
+        if (statsPkg.isNotBlank()) {
+            return FgResult(
+                appLabel(ctx, statsPkg).ifBlank { statsPkg },
+                statsPkg,
+                "",
+                emptyList(),
+                Source.USAGE_STATS,
+            )
+        }
+        return FgResult("", "", "", emptyList(), "")
+    }
+
+    /** 事件流里最近一次 RESUMED，且必须在 FRESH_EVENT_WINDOW_MS 之内；否则返回空串 */
+    private fun recentFreshResumedPackage(ctx: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return ""
+        val now = System.currentTimeMillis()
+        val events = queryEvents(ctx, now - FRESH_EVENT_WINDOW_MS, now) ?: return ""
+        var pkg = ""
+        var at = 0L
+        val ev = UsageEvents.Event()
+        try {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && !ev.packageName.isNullOrBlank()) {
+                    pkg = ev.packageName
+                    at = ev.timeStamp
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return if (at > 0 && now - at <= FRESH_EVENT_WINDOW_MS) pkg else ""
+    }
+
+    /** 事件流跟踪的可见应用（分屏 / 小窗 / 自由窗口）；供 UsageEvents 渠道使用 */
+    private fun visibleFromEvents(ctx: Context): List<Pair<String, String>> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        val now = System.currentTimeMillis()
+        val events = queryEvents(ctx, now - 60 * 60_000L, now) ?: return emptyList()
+        val state = HashMap<String, Int>()
+        val resumeTs = HashMap<String, Long>()
+        val ev = UsageEvents.Event()
+        try {
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev)
+                val p = ev.packageName ?: continue
+                val t = ev.eventType
+                if (t == UsageEvents.Event.ACTIVITY_RESUMED ||
+                    t == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    t == UsageEvents.Event.ACTIVITY_STOPPED ||
+                    t == 4
+                ) {
+                    if (t == UsageEvents.Event.ACTIVITY_RESUMED) resumeTs[p] = ev.timeStamp
+                    state[p] = t
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return state.entries
+            .filter { it.value == UsageEvents.Event.ACTIVITY_RESUMED || it.value == UsageEvents.Event.ACTIVITY_PAUSED }
+            .sortedByDescending { resumeTs[it.key] ?: 0L }
+            .map { it.key }
+            .map { appLabel(ctx, it).ifBlank { it } to it }
+    }
+
+    // ---- 后台进程 / 最近使用 ----
+
+    /** 当前存活的第三方应用进程（Root / Shizuku 读到的真实进程，不含最近任务） */
+    private fun collectRunningProcesses(
+        ctx: Context,
+        foregroundPkg: String,
+        visiblePkgs: Set<String>,
+    ): List<Pair<String, String>> {
+        val exclude = HashSet(visiblePkgs)
+        exclude += foregroundPkg
+        val pkgs = LinkedHashSet<String>()
+        if (RootHelper.isGranted(ctx)) pkgs += RootHelper.runningPackages(ctx)
+        if (ShizukuHelper.hasPermission()) pkgs += ShizukuHelper.runningPackages(ctx)
+        return pkgs
+            .filter { it !in exclude }
+            .map { appLabel(ctx, it).ifBlank { it } to it }
+            .take(10)
+    }
+
+    /** 后台应用：最近用过、当前不在前台/可见列表里的应用（历史兜底，不等于正在运行） */
+    private fun collectBackgroundApps(
+        ctx: Context,
+        foregroundPkg: String,
+        visiblePkgs: Set<String>,
+        now: Long,
+    ): List<Pair<String, String>> {
+        if (now - bgCacheAt < 60_000L) return bgCache
+        bgCacheAt = now
+        val exclude = HashSet(visiblePkgs)
+        exclude += foregroundPkg
+        val result = LinkedHashSet<String>()
+        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        var stats: List<android.app.usage.UsageStats>? = null
+        for (window in longArrayOf(30 * 60_000L, 24 * 60 * 60_000L)) {
+            val list = try {
+                usm?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - window, now)
+            } catch (_: Throwable) {
+                null
+            }
+            if (!list.isNullOrEmpty()) {
+                stats = list
+                break
+            }
+        }
+        stats?.asSequence()
+            ?.filter { it.lastTimeUsed > 0 || it.totalTimeInForeground > 0 }
+            ?.sortedWith(
+                compareByDescending<android.app.usage.UsageStats> { it.lastTimeUsed }
+                    .thenByDescending { it.totalTimeInForeground },
+            )
+            ?.take(20)
+            ?.forEach { st ->
+                val pkg = st.packageName ?: return@forEach
+                if (result.size >= 5) return@forEach
+                if (pkg in exclude) return@forEach
+                result += pkg
+            }
+        if (ShizukuHelper.hasPermission()) {
+            for (p in ShizukuHelper.taskPackages().background) {
+                if (result.size >= 5) break
+                if (p in exclude) continue
+                result += p
+            }
+        }
+        bgCache = result.take(5).map { appLabel(ctx, it).ifBlank { it } to it }
+        return bgCache
+    }
+
+    private var bgCacheAt = 0L
+    private var bgCache: List<Pair<String, String>> = emptyList()
+
+    // ---- 24h 事件统计 / 使用时长 ----
+
     @SuppressLint("WrongConstant")
     private fun eventStats(ctx: Context): EventStats {
         val now = System.currentTimeMillis()
         if (now - statsCacheAt < COUNT_CACHE_MS) return statsCache
         val fresh = queryEventStats(ctx, now)
-        // 只有真正取到数据才更新时间戳：权限未授予 / 查询异常时保留旧缓存并允许下次重试，
-        // 否则重启后 Hook 稍晚才生效时，空结果会被钉死 30 分钟。
         if (fresh != null) {
             statsCache = fresh
             statsCacheAt = now
@@ -179,7 +395,6 @@ object StatusCollector {
         return statsCache
     }
 
-    /** 返回 null 表示本次没取到（无权限 / 系统不支持 / 查询异常），调用方不得覆盖缓存 */
     @SuppressLint("WrongConstant")
     private fun queryEventStats(ctx: Context, now: Long): EventStats? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
@@ -208,7 +423,6 @@ object StatusCollector {
                         lastFgPkg = p
                         lastFgClass = ev.className ?: ""
                         lastFgAt = ev.timeStamp
-                        // 同一应用内切换 Activity 也会产生 RESUMED，只有"换了应用"才算一次打开
                         if (p != lastResumed) {
                             launches[p] = (launches[p] ?: 0L) + 1
                             lastResumed = p
@@ -226,13 +440,9 @@ object StatusCollector {
                 }
             }
         } catch (_: Exception) {
-            // 个别 ROM 的事件流会在中途抛异常，返回已统计部分
         }
-        // 至今仍亮屏：把最后一段算到当前时刻
         if (screenOnAt > 0L) screenOnMs += (now - screenOnAt).coerceAtLeast(0L)
 
-        // 事件流一条都没读到：权限位也没放行时视为「这次没取到」，不覆盖缓存，
-        // 避免重启后 Hook / 授权稍晚生效时空结果被钉死 30 分钟。
         if (launches.isEmpty() && lastResume.isEmpty()) {
             logUsageEmpty(ctx, "事件流 24 小时内没有任何活动事件（原始事件数=$rawEvents）")
             if (!hasUsageAccess(ctx)) return null
@@ -254,23 +464,12 @@ object StatusCollector {
     private var statsCache = EventStats()
     private var statsCacheAt = 0L
 
-    /**
-     * 最近 24 小时各应用前台使用时长（全部有使用时长的应用，按时长倒序）。
-     * 用 queryAndAggregateUsageStats 跨区间聚合，比 queryUsageStats 更贴近
-     * “连续 24 小时”语义（后者按日切桶，凌晨会只剩当天零点后的数据）。
-     * 30 秒缓存：上报间隔最短 2 秒，跨进程查询没必要每次都跑。
-     * totalTimeInForeground 在 API 28 以下不可靠（常为 0），低版本直接不采集。
-     * 未授予「使用情况访问权限」时返回空列表。
-     */
     @SuppressLint("WrongConstant")
     private fun collectUsage24h(ctx: Context, screenOn: Boolean): List<UsageEntry> {
         val now = System.currentTimeMillis()
         if (now - usageCacheAt < USAGE_CACHE_MS) return usageCache
-        // 息屏期间前台时长几乎不变，直接复用旧结果（最长 30 分钟），
-        // 避免每次息屏上报都跨进程聚合 24 小时使用数据。
         if (!screenOn && usageCache.isNotEmpty() && now - usageCacheAt < 30 * 60_000L) return usageCache
         val fresh = queryUsage24h(ctx, now)
-        // 同 eventStats：失败时保留旧缓存并允许下次重试，不把空结果钉死
         if (fresh != null) {
             usageCache = fresh
             usageCacheAt = now
@@ -278,18 +477,15 @@ object StatusCollector {
         return usageCache
     }
 
-    /** 返回 null 表示本次没取到（无权限 / 系统不支持 / 查询异常），调用方不得覆盖缓存 */
     @SuppressLint("WrongConstant")
     private fun queryUsage24h(ctx: Context, now: Long): List<UsageEntry>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return null
+        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
         val usage = try {
             usm.queryAndAggregateUsageStats(now - 24 * 60 * 60_000L, now)
         } catch (_: Throwable) {
             null
         } ?: return null
-        // 没有数据且权限位没放行：视为没取到，不覆盖缓存
         if (usage.isEmpty()) {
             logUsageEmpty(ctx, "24 小时使用时长统计为空")
             if (!hasUsageAccess(ctx)) return null
@@ -312,7 +508,8 @@ object StatusCollector {
             .toList()
     }
 
-    /** 电池：容量、充电状态、充电来源、温度（读不到时 level=-1、tempC=-1） */
+    // ---- 电池 / 网络 ----
+
     private data class BatteryState(
         val level: Int,
         val status: String,
@@ -325,20 +522,17 @@ object StatusCollector {
         val intent = ctx.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         var level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } ?: -1
-        // 部分 ROM 的 CAPACITY 属性会返回 -1，退回电池广播里的 level/scale（绝大多数机型都能读到）
         if (level < 0 && intent != null) {
             val raw = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
             if (raw in 0..scale) level = (raw * 100 / scale).coerceIn(0, 100)
         }
-        // 广播也读不到时（极少数定制系统），用 Shizuku 的 dumpsys battery 兜底
         if (level < 0) level = ShizukuHelper.batteryLevel()
 
         var status = "unknown"
         var source = "none"
         var tempC = -1.0
         if (intent != null) {
-            // EXTRA_TEMPERATURE 单位是 0.1 摄氏度；部分机型会带电池温度，读不到时为 0
             val rawTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
             if (rawTemp > 0) tempC = rawTemp / 10.0
             val st = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
@@ -360,7 +554,6 @@ object StatusCollector {
         return BatteryState(level, status, source, tempC)
     }
 
-    /** (type, detail) */
     private fun networkState(ctx: Context): Pair<String, String> {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return Pair("none", "")
@@ -378,11 +571,7 @@ object StatusCollector {
     private fun mobileDetail(tm: TelephonyManager?): String {
         if (tm == null) return ""
         return try {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                tm.dataNetworkType
-            } else {
-                tm.networkType
-            }
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) tm.dataNetworkType else tm.networkType
             when (type) {
                 TelephonyManager.NETWORK_TYPE_NR -> "5G"
                 TelephonyManager.NETWORK_TYPE_LTE -> "LTE"
@@ -398,177 +587,8 @@ object StatusCollector {
         }
     }
 
-    /**
-     * 返回 (应用名, 包名)。按可用性依次尝试：事件流最后一次 ACTIVITY_RESUMED →
-     * 无障碍窗口事件 → Shizuku dumpsys → 最近使用统计，谁先有结果用谁，都拿不到才返回空串。
-     * 事件解析需要 API 29+（Event 的 getter 是 29 才加入的，minSdk 26 的
-     * 低版本设备上调用会 NoSuchMethodError），低版本直接走后面的兜底。
-     */
-    @SuppressLint("WrongConstant")
-    fun foregroundApp(ctx: Context): Pair<String, String> {
-        val nowTs = System.currentTimeMillis()
-        if (nowTs - fgCacheAt < 8_000L) return fgCache
-        // 息屏后事件流基本不再产生前台切换：复用半小时内的结果，
-        // 避免每次息屏上报都遍历 1 小时事件（CPU 唤醒的主要来源之一）。
-        val interactive = (ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
-        if (!interactive && fgCache.second.isNotBlank() && nowTs - fgCacheAt < 30 * 60_000L) return fgCache
-        fgCacheAt = nowTs
-        val now = System.currentTimeMillis()
-        // 依次尝试各条获取方式，谁先给出结果就用谁（而不是先问权限再决定走哪条）：
-        //  1. 使用情况事件流里最后一次 ACTIVITY_RESUMED（最准）
-        //  2. 无障碍窗口事件（统计接口查不到数据时的兜底，需用户启用无障碍服务）
-        //  3. Shizuku 读 dumpsys（只依赖 Shizuku 授权，与使用情况权限无关）
-        //  4. 最近使用统计（事件流为空 / 低版本时兜底）
-        var pkg = lastResumedPackage(ctx, now)
-        if (pkg.isEmpty() && UsageAccessibilityService.isEnabled(ctx)) {
-            pkg = UsageAccessibilityService.recentPackage()
-        }
-        if (pkg.isEmpty() && ShizukuHelper.hasPermission()) {
-            pkg = ShizukuHelper.dumpsysForegroundPackage()
-        }
-        if (pkg.isEmpty()) {
-            pkg = topUsagePackage(ctx, now)
-        }
-        if (pkg.isEmpty()) {
-            fgCache = Pair("", "")
-            return fgCache
-        }
-        fgCache = Pair(appLabel(ctx, pkg).ifBlank { pkg }, pkg)
-        return fgCache
-    }
+    // ---- 包名 / 标签 ----
 
-    private var fgCacheAt = 0L
-    private var fgCache = Pair("", "")
-
-    /**
-     * 同时可见的应用列表（分屏 / 小窗 / 自由窗口 / 多窗口）。
-     *
-     * 原理：按包名跟踪事件流里每个应用"最新"的活动状态——
-     *  - 最新事件是 ACTIVITY_RESUMED：处于前台（含多窗口双焦点）
-     *  - 最新事件是 ACTIVITY_PAUSED：已暂停但仍未被 ACTIVITY_STOPPED，
-     *    分屏失焦半屏 / 小窗下的底层应用 / 画中画都属于这种状态，视为可见
-     *  - 最新事件是 ACTIVITY_STOPPED / ACTIVITY_DESTROYED：已完全退出屏幕
-     *
-     * 排序按最后一次 ACTIVITY_RESUMED 的时间倒序（焦点应用在前），最多返回 3 个。
-     * 需要 API 29+（事件流里才有 ACTIVITY_STOPPED/DESTROYED，低版本无法区分
-     * "暂停但可见"与"已退后台"）；低版本返回空列表，前台应用仍走单应用逻辑。
-     * 事件流读不到时仍会用 Shizuku 的任务栈与窗口列表补齐，不直接返回空。
-     */
-    @SuppressLint("WrongConstant")
-    fun visibleApps(ctx: Context): List<Pair<String, String>> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
-        val nowTs = System.currentTimeMillis()
-        if (nowTs - visibleCacheAt < 20_000L) return visibleCache
-        visibleCacheAt = nowTs
-        val now = nowTs
-        val events = queryEvents(ctx, now - 60 * 60_000L, now)
-        val state = HashMap<String, Int>()   // 包名 -> 最新活动事件类型
-        val resumeTs = HashMap<String, Long>() // 包名 -> 最后一次 ACTIVITY_RESUMED 时间
-        val ev = UsageEvents.Event()
-        try {
-            while (events != null && events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                val p = ev.packageName
-                if (p.isNullOrBlank()) continue
-                val t = ev.eventType
-                // 只关心活动生命周期事件，通知/键盘锁等其他事件不影响可见性判定。
-                // ACTIVITY_DESTROYED(数值 4) 在公开 SDK 中是 @hide 常量，只能按数值引用；
-                // 进程被杀等场景可能只发 DESTROYED 而没有 STOPPED，需要同样视为已离开屏幕
-                if (t == UsageEvents.Event.ACTIVITY_RESUMED ||
-                    t == UsageEvents.Event.ACTIVITY_PAUSED ||
-                    t == UsageEvents.Event.ACTIVITY_STOPPED ||
-                    t == 4
-                ) {
-                    if (t == UsageEvents.Event.ACTIVITY_RESUMED) resumeTs[p] = ev.timeStamp
-                    state[p] = t
-                }
-            }
-        } catch (_: Throwable) {
-            // 个别 ROM 事件流中途抛异常，保留已读到的部分
-        }
-        val fromEvents = state.entries
-            .filter {
-                it.value == UsageEvents.Event.ACTIVITY_RESUMED || it.value == UsageEvents.Event.ACTIVITY_PAUSED
-            }
-            .sortedByDescending { resumeTs[it.key] ?: 0L }
-            .map { it.key }
-        // 事件流看不到的悬浮小窗/自由窗口，用 Shizuku 的任务栈与窗口列表补齐（已可见的排前面）
-        val pkgs = LinkedHashSet(fromEvents)
-        if (ShizukuHelper.hasPermission()) {
-            pkgs.addAll(ShizukuHelper.taskPackages().visible)
-            pkgs.addAll(ShizukuHelper.windowSnapshot().visible)
-        }
-        visibleCache = pkgs
-            .take(5)
-            .map { Pair(appLabel(ctx, it).ifBlank { it }, it) }
-        return visibleCache
-    }
-
-    private var visibleCacheAt = 0L
-    private var visibleCache: List<Pair<String, String>> = emptyList()
-
-    /**
-     * 后台应用：最近 30 分钟用过、当前不在前台/可见列表里的应用（按最后使用时间倒序）。
-     * 事件流判定"最近用过"，Shizuku 任务栈补充"仍在最近任务里"的条目，两者合并去重。
-     * 需要"使用情况访问权限"；没有该权限时只返回任务栈结果（可能为空）。
-     */
-    private fun collectBackgroundApps(
-        ctx: Context,
-        foregroundPkg: String,
-        visiblePkgs: Set<String>,
-        now: Long,
-    ): List<Pair<String, String>> {
-        if (now - bgCacheAt < 60_000L) return bgCache
-        bgCacheAt = now
-        val exclude = HashSet(visiblePkgs)
-        exclude += foregroundPkg
-        val result = LinkedHashSet<String>()
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-        // 窗口逐级放宽（30 分钟 → 24 小时）：部分 ROM 短窗口查不到记录但长窗口有
-        var stats: List<android.app.usage.UsageStats>? = null
-        for (window in longArrayOf(30 * 60_000L, 24 * 60 * 60_000L)) {
-            val list = try {
-                usm?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - window, now)
-            } catch (_: Throwable) {
-                null
-            }
-            if (!list.isNullOrEmpty()) {
-                stats = list
-                break
-            }
-        }
-        stats?.asSequence()
-            ?.filter { it.lastTimeUsed > 0 || it.totalTimeInForeground > 0 }
-            ?.sortedWith(
-                compareByDescending<android.app.usage.UsageStats> { it.lastTimeUsed }
-                    .thenByDescending { it.totalTimeInForeground }
-            )
-            ?.take(20)
-            ?.forEach { st ->
-                val pkg = st.packageName ?: return@forEach
-                if (result.size >= 5) return@forEach
-                if (pkg in exclude) return@forEach
-                result += pkg
-            }
-        if (ShizukuHelper.hasPermission()) {
-            for (p in ShizukuHelper.taskPackages().background) {
-                if (result.size >= 5) break
-                if (p in exclude) continue
-                result += p
-            }
-        }
-        bgCache = result.take(5).map { Pair(appLabel(ctx, it).ifBlank { it }, it) }
-        return bgCache
-    }
-
-    private var bgCacheAt = 0L
-    private var bgCache: List<Pair<String, String>> = emptyList()
-
-    /**
-     * 包名 -> 应用名缓存。PM 查询是跨进程调用，每次上报都重复解析同一批包名
-     * 既慢也偶发失败（binder 竞态、应用更新/卸载瞬间 NameNotFoundException、
-     * 部分 ROM 的包可见性实现不稳）；失败时上层回退用包名展示。
-     */
     private val labelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun appLabel(ctx: Context, pkg: String): String = try {
@@ -576,18 +596,15 @@ object StatusCollector {
             .getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0))
             .toString()
             .ifBlank { pkg }
-        if (labelCache.size > 200) labelCache.clear() // 简单防膨胀：全清后下次自动重建
+        if (labelCache.size > 200) labelCache.clear()
         labelCache[pkg] = label
         label
     } catch (_: Exception) {
-        // 查询失败时优先用上次成功的名称，避免偶发失败导致展示退化成包名
         labelCache[pkg] ?: ""
     }
 
-    /**
-     * 事件流查询：系统不支持 / 没权限抛异常时返回 null（不抛给上层）。
-     * 所有事件流读取都走这里，谁能用就用谁，不再先问权限再决定查不查。
-     */
+    // ---- 查询与权限 ----
+
     private fun queryEvents(ctx: Context, begin: Long, end: Long): UsageEvents? = try {
         (ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager)
             ?.queryEvents(begin, end)
@@ -596,33 +613,9 @@ object StatusCollector {
         null
     }
 
-    /** 事件流里最后一次 ACTIVITY_RESUMED 的包名（API 29+；低版本或无数据返回空串） */
-    private fun lastResumedPackage(ctx: Context, now: Long): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return ""
-        val events = queryEvents(ctx, now - 5 * 60_000L, now) ?: return ""
-        var pkg = ""
-        val ev = UsageEvents.Event()
-        try {
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev)
-                if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED && !ev.packageName.isNullOrBlank()) {
-                    pkg = ev.packageName
-                }
-            }
-        } catch (_: Throwable) {
-            // 个别 ROM 事件流中途抛异常，保留已读到的部分
-        }
-        return pkg
-    }
-
-    /**
-     * 统计兜底：取「最近一次被使用」的应用包名。
-     * 窗口逐级放宽（5 分钟 → 6 小时 → 24 小时）：部分 ROM 短窗口查不到记录但长窗口有，
-     * 宁可给出最近用过的应用，也不要直接显示未知。
-     */
     private fun topUsagePackage(ctx: Context, now: Long): String {
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return ""
-        for (window in longArrayOf(5 * 60_000L, 6 * 60 * 60_000L, 24 * 60 * 60_000L)) {
+        for (window in longArrayOf(5 * 60_000L, 6 * 60_000L, 24 * 60 * 60_000L)) {
             val stats = try {
                 usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - window, now)
             } catch (_: Throwable) {
@@ -635,14 +628,12 @@ object StatusCollector {
             var bestFgOnly = 0L
             for (s in stats) {
                 val used = s.lastTimeUsed
-                // API 28+ 有前台使用时长；更低版本只能用最近使用时间
                 val fg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) s.totalTimeInForeground else used
                 if (used > bestTime || (used == bestTime && fg > bestFg)) {
                     bestTime = used
                     bestFg = fg
                     best = s.packageName ?: ""
                 }
-                // 个别 ROM 不填 lastTimeUsed（恒为 0），只能按前台使用时长挑
                 if (fg > bestFgOnly) {
                     bestFgOnly = fg
                     bestByFg = s.packageName ?: ""
@@ -654,7 +645,6 @@ object StatusCollector {
         return ""
     }
 
-    /** 权限判定缓存：3 秒内复用，避免每次采集都做一次跨进程查询 */
     private const val USAGE_ACCESS_CACHE_MS = 3_000L
 
     @Volatile
@@ -663,7 +653,6 @@ object StatusCollector {
     @Volatile
     private var usageAccessAt = 0L
 
-    /** AppOps 里 GET_USAGE_STATS 的当前模式；读不到时返回 MODE_ERRORED */
     private fun usageOpMode(ctx: Context): Int {
         return try {
             val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
@@ -671,12 +660,12 @@ object StatusCollector {
             val uid = android.os.Process.myUid()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 appOps.unsafeCheckOpNoThrow(
-                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName,
                 )
             } else {
                 @Suppress("DEPRECATION")
                 appOps.checkOpNoThrow(
-                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName,
                 )
             }
         } catch (_: Throwable) {
@@ -684,14 +673,9 @@ object StatusCollector {
         }
     }
 
-    /**
-     * 实际查一次使用统计：查得到数据即视为已授权。
-     * 未授权时系统返回空集（部分 ROM 直接抛 SecurityException），不会误判成已授权。
-     */
     private fun canQueryUsage(ctx: Context): Boolean {
         return try {
-            val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                ?: return false
+            val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return false
             val now = System.currentTimeMillis()
             val events = usm.queryEvents(now - 24 * 60 * 60_000L, now)
             if (events != null && events.hasNextEvent()) return true
@@ -702,15 +686,6 @@ object StatusCollector {
         }
     }
 
-    /**
-     * 是否已授予“使用情况访问权限”。
-     *
-     * AppOps 权限位是权威判定（开机后/统计服务刚被清理时查询会返回空集，用查询结果
-     * 反推会把已授权误判成未授权）；但部分 ROM 在已授权时 AppOps 仍返回 MODE_DEFAULT
-     * （厂商自有授权通道、appop 落在默认值），只认 MODE_ALLOWED 会把已授权误判成
-     * 未授权，导致前台应用字段整体缺失。因此 AppOps 不是 MODE_ALLOWED 时回退到
-     * 「实际查一次」，两种判定都通过才算已授权。
-     */
     fun hasUsageAccess(ctx: Context): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         val since = now - usageAccessAt
@@ -724,14 +699,9 @@ object StatusCollector {
     @Volatile
     private var usageEmptyLoggedAt = 0L
 
-    /** 最近一次统计查询抛出的异常（用于运行日志定位 ROM 侧限制） */
     @Volatile
     private var lastQueryError: String = ""
 
-    /**
-     * 查询返回空时记一条运行日志（5 分钟最多一条），便于确认是不是 ROM 侧
-     * 「权限已放行但查不到数据」的情况；带上权限位、异常与当前探测到的可用方式。
-     */
     private fun logUsageEmpty(ctx: Context, what: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - usageEmptyLoggedAt in 0 until 300_000L) return
@@ -739,62 +709,142 @@ object StatusCollector {
         val err = if (lastQueryError.isBlank()) "" else "；异常=$lastQueryError"
         LogStore.log(
             "usage",
-            "查询为空：$what；权限位=${usageOpMode(ctx)}$err；可用获取方式：${describeUsageSources(ctx)}"
+            "查询为空：$what；权限位=${usageOpMode(ctx)}$err；可用获取方式：${describeUsageSources(ctx)}",
         )
     }
 
-    /** 获取应用使用信息的几种方式；采集时谁实际可用就用谁 */
-    enum class UsageSource(val label: String) {
-        USAGE_EVENTS("使用情况事件流"),
-        USAGE_STATS("使用情况时长统计"),
-        ACCESSIBILITY("无障碍窗口事件"),
-        SHIZUKU_DUMPSYS("Shizuku dumpsys"),
-    }
+    // ---- 诊断：各渠道权限位与实际可用性分离 ----
 
-    private const val SOURCES_CACHE_MS = 30_000L
+    private fun diagnose(ctx: Context, finalSource: String): List<SourceStatus> {
+        val out = mutableListOf<SourceStatus>()
 
-    @Volatile
-    private var sourcesCache: List<UsageSource> = emptyList()
-
-    @Volatile
-    private var sourcesAt = 0L
-
-    /**
-     * 探测当前实际可用的获取方式（30 秒缓存）。
-     * 「可用」以能真的读到数据为准：权限位放行、或者实际查询有结果，任一成立即算。
-     */
-    fun usageSources(ctx: Context): List<UsageSource> {
-        val now = android.os.SystemClock.elapsedRealtime()
-        val since = now - sourcesAt
-        if (since in 0 until SOURCES_CACHE_MS) return sourcesCache
-        val opAllowed = usageOpMode(ctx) == android.app.AppOpsManager.MODE_ALLOWED
-        val wall = System.currentTimeMillis()
-        val out = mutableListOf<UsageSource>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val events = queryEvents(ctx, wall - 24 * 60 * 60_000L, wall)
-            if (opAllowed || (events != null && events.hasNextEvent())) out += UsageSource.USAGE_EVENTS
+        // Root
+        runCatching {
+            val granted = RootHelper.isGranted(ctx)
+            val fg = if (granted) RootHelper.foreground(ctx) != null else false
+            out += SourceStatus(
+                Source.ROOT, granted, fg,
+                when {
+                    !granted -> "Root 未授权或不可用"
+                    fg -> "已读取系统窗口与 Activity"
+                    else -> "Root 已授权，但 dumpsys 未取到焦点应用"
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+
+        // Shizuku
+        runCatching {
+            val running = ShizukuHelper.isRunning()
+            val granted = ShizukuHelper.hasPermission()
+            val fg = granted && ShizukuHelper.dumpsysForegroundPackage().isNotBlank()
+            out += SourceStatus(
+                Source.SHIZUKU, granted, fg,
+                when {
+                    !running -> "Shizuku 服务未运行"
+                    !granted -> "Shizuku 未授权"
+                    fg -> "已通过 shell 读取 dumpsys"
+                    else -> "Shizuku 已授权，但 dumpsys 未取到焦点应用"
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+
+        // 无障碍
+        runCatching {
+            val enabled = UsageAccessibilityService.isEnabled(ctx)
+            val pkg = UsageAccessibilityService.recentPackage()
+            out += SourceStatus(
+                Source.ACCESSIBILITY, enabled, pkg.isNotBlank(),
+                when {
+                    !enabled -> "无障碍服务未启用"
+                    pkg.isNotBlank() -> "已收到窗口状态事件"
+                    else -> "无障碍已启用，但最近无窗口事件"
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+
+        // UsageEvents
+        runCatching {
+            val opAllowed = usageOpMode(ctx) == android.app.AppOpsManager.MODE_ALLOWED
+            val wall = System.currentTimeMillis()
+            val events = queryEvents(ctx, wall - 24 * 60 * 60_000L, wall)
+            val hasEvent = events != null && events.hasNextEvent()
+            out += SourceStatus(
+                Source.USAGE_EVENTS, opAllowed, hasEvent,
+                when {
+                    hasEvent -> "事件流可读且含活动事件"
+                    opAllowed -> "权限位已放行，但事件流返回空"
+                    else -> "使用情况访问未授权"
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+
+        // UsageStats
+        runCatching {
+            val opAllowed = usageOpMode(ctx) == android.app.AppOpsManager.MODE_ALLOWED
             val stats = try {
                 (ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager)
-                    ?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, wall - 24 * 60 * 60_000L, wall)
+                    ?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, System.currentTimeMillis() - 24 * 60 * 60_000L, System.currentTimeMillis())
             } catch (_: Throwable) {
                 null
             }
-            if (opAllowed || !stats.isNullOrEmpty()) out += UsageSource.USAGE_STATS
+            val hasStat = !stats.isNullOrEmpty()
+            out += SourceStatus(
+                Source.USAGE_STATS, opAllowed, hasStat,
+                when {
+                    hasStat -> "使用时长统计可读"
+                    opAllowed -> "权限位已放行，但统计返回空"
+                    else -> "使用情况访问未授权"
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
         }
-        if (UsageAccessibilityService.isEnabled(ctx)) out += UsageSource.ACCESSIBILITY
-        if (ShizukuHelper.hasPermission()) out += UsageSource.SHIZUKU_DUMPSYS
-        sourcesCache = out
-        sourcesAt = now
+
         return out
     }
 
-    /** 供界面/日志展示的可用获取方式说明 */
+    /** 实际可用（取到数据）的获取方式，供界面 / 日志展示 */
+    fun usageSources(ctx: Context): List<String> = diagnose(ctx, "").filter { it.available }.map { it.source }
+
+    /** 各渠道诊断一行一条：渠道名 + 权限/可用性 + 说明，供首页与运行日志展示 */
+    fun describeDiagnostics(ctx: Context): String {
+        val labels = mapOf(
+            Source.ROOT to "Root",
+            Source.SHIZUKU to "Shizuku",
+            Source.ACCESSIBILITY to "无障碍",
+            Source.USAGE_EVENTS to "事件流",
+            Source.USAGE_STATS to "使用统计",
+        )
+        return diagnose(ctx, "").joinToString("\n") { st ->
+            val mark = when {
+                st.available -> "✓"
+                st.granted -> "△"
+                else -> "✗"
+            }
+            "${mark} ${labels[st.source] ?: st.source}：${st.detail}"
+        }
+    }
+
     fun describeUsageSources(ctx: Context): String {
         val sources = usageSources(ctx)
-        return if (sources.isEmpty()) "无可用方式" else sources.joinToString("、") { it.label }
+        return if (sources.isEmpty()) "无可用方式" else sources.joinToString("、")
     }
+
+    /** 权限 / 授权状态变化后调用：清空各渠道缓存，下次采集重新探测，不必重启 App */
+    fun invalidateCaches() {
+        RootHelper.invalidate()
+        bgCacheAt = 0L
+        statsCacheAt = 0L
+        usageCacheAt = 0L
+        usageAccessAt = 0L
+        sourcesAt = 0L
+    }
+
+    @Volatile
+    private var sourcesAt = 0L
 
     fun appVersion(ctx: Context): String = try {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""

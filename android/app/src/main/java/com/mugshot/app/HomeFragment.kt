@@ -63,6 +63,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
             val activityRef = activity
             val appCtx = activityRef?.applicationContext
             val granted = result == PackageManager.PERMISSION_GRANTED
+            // 授权状态变化后清空采集缓存，下次采集重新探测，不必重启 App
+            StatusCollector.invalidateCaches()
             activityRef?.runOnUiThread {
                 if (granted) {
                     Toast.makeText(activityRef, getString(R.string.shizuku_toast_applying), Toast.LENGTH_SHORT).show()
@@ -151,6 +153,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
 
     override fun onResume() {
         super.onResume()
+        // 回到前台时 Root / Shizuku 授权状态可能在系统侧变化，清空缓存重新探测
+        StatusCollector.invalidateCaches()
         refreshPermPanel()
         refreshShizuku()
         refreshLsp()
@@ -324,7 +328,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         if (view == null) return
         val ctx = requireContext().applicationContext
         lspStatus.text = LspStatus.describe(LspStatus.read(ctx)) +
-            "\n应用使用获取方式：${StatusCollector.describeUsageSources(ctx)}" +
+            "\n应用获取渠道：\n" + StatusCollector.describeDiagnostics(ctx) +
             if (UsageAccessibilityService.isEnabled(ctx)) ""
             else "\n统计接口查不到数据时，可在 设置→无障碍 启用「Mugshot 应用使用辅助」兜底识别前台应用"
     }
