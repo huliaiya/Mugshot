@@ -18,7 +18,7 @@ DEFAULTS = {
     "random_backdrop_image": True,
     "auto_update_check": True,
     "github_repo": "huliaiya/Mugshot",
-    "update_branch": "astrbot",
+    "update_branch": "astrbot-plugin",
     "github_mirror": "",
     "allow_git_update": False,
 }

@@ -53,7 +53,7 @@
   "update_branch": {
     "type": "string",
     "description": "插件发布分支（CI 把插件目录发布到该分支）",
-    "default": "astrbot"
+    "default": "astrbot-plugin"
   },
   "github_mirror": {
     "type": "string",

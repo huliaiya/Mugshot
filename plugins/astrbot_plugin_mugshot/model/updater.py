@@ -33,7 +33,7 @@ def _repo():
 
 
 def _branch():
-    return str(config.get("update_branch") or "astrbot").strip()
+    return str(config.get("update_branch") or "astrbot-plugin").strip()
 
 
 def _clone_urls():

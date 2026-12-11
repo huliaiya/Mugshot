@@ -241,16 +241,16 @@ jobs:
           git push origin "$COMMIT:refs/heads/main" --force
           echo "已发布插件内容到 main 分支"
 
-      - name: Publish AstrBot plugin to astrbot branch
+      - name: Publish AstrBot plugin to astrbot-plugin branch
         run: |
-          # 同上，把 plugins/astrbot_plugin_mugshot 的内容发布到 astrbot 分支，
-          # AstrBot 侧可直接 git clone -b astrbot <repo> 到 data/plugins/astrbot_plugin_mugshot
+          # 同上，把 plugins/astrbot_plugin_mugshot 的内容发布到 astrbot-plugin 分支，
+          # AstrBot 侧可直接 git clone -b astrbot-plugin <repo> 到 data/plugins/astrbot_plugin_mugshot
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           TREE=$(git rev-parse HEAD:plugins/astrbot_plugin_mugshot)
           COMMIT=$(git commit-tree "$TREE" -m "sync: AstrBot 插件内容快照")
-          git push origin "$COMMIT:refs/heads/astrbot" --force
-          echo "已发布 AstrBot 插件内容到 astrbot 分支"
+          git push origin "$COMMIT:refs/heads/astrbot-plugin" --force
+          echo "已发布 AstrBot 插件内容到 astrbot-plugin 分支"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

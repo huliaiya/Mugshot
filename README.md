@@ -9,6 +9,7 @@
 | Mugshot（Android 上报端） | `android/` | Kotlin 应用，采集前台应用、分屏/小窗可见应用、后台应用、屏幕状态、电量与电池温度、充电、网络类型与最近 24 小时应用使用时长，通过 WebSocket 定时上报，并响应服务端按需上报指令；可选连接 HryFine 蓝牙手表，一并上报步数、心率、血压、血氧与睡眠；内置"运行日志"页，默认只看本次运行，可切换最近 24 小时历史 |
 | mugshot-server（Linux 服务端） | `server/` | Go 编写，Ubuntu / Debian 13 的 ARM64 与 x86_64 均有预编译包，接收多设备上报、维护设备在线状态表、提供 HTTP 查询 API 与 WebSocket 长连接、支持向设备下发 `request_report` 按需上报指令 |
 | Mugshot（TRSS-Yunzai 插件） | `plugins/mugshot/` | ESM 插件，连接服务端，接收 QQ 群指令，渲染状态卡片图片并通过 QQBot 按钮交互 |
+| Mugshot（AstrBot 插件） | `plugins/astrbot_plugin_mugshot/` | AstrBot 插件，`/mugshot` 指令组渲染状态卡片，并注册 4 个工具供大模型直接调用 |
 
 ## 架构
 
@@ -122,20 +123,86 @@ alias: "群主"
 - 手表数据以 `watch` 对象附在原有上报 payload 中，插件状态卡、详情卡与全部设备卡自动展示手表区块
 - Android 12 及以上申请「附近的设备」权限，Android 11 及以下使用定位权限扫描 BLE；拒绝授权时仅手表功能不可用，不影响原有上报
 
+## AstrBot 插件
+
+`plugins/astrbot_plugin_mugshot/` 是 Mugshot 的 AstrBot 版本：指令回复渲染为图片卡片，同时注册 4 个工具供大模型直接调用。
+要求 AstrBot `>= 4.30.0`（工具接口按该版本编写，不兼容更早版本）。
+
+### 安装
+
+插件内容由 CI 发布到 [`astrbot-plugin`](https://github.com/huliaiya/Mugshot/tree/astrbot-plugin) 分支（分支根目录即插件目录），克隆到 AstrBot 的插件目录即可：
+
+```bash
+cd <AstrBot 目录>/data/plugins
+git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
+```
+
+国内网络可加镜像前缀，例如 `git clone -b astrbot-plugin https://ghfast.top/https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`。
+
+克隆后在 AstrBot WebUI「插件」页启用插件；若 `aiohttp` / `Pillow` 缺失，按插件页提示安装依赖（`plugins/astrbot_plugin_mugshot/requirements.txt`）。
+
+### 配置
+
+在 AstrBot WebUI「插件」页打开 Mugshot 的「插件配置」：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `server_url` | `http://127.0.0.1:8080` | mugshot-server 地址 |
+| `token` | 空 | 统一 Token，须与服务端、App 一致；服务端与 AstrBot 同机时留空会自动读取 |
+| `fresh_timeout_ms` | `8000` | 实时刷新等待设备上报的超时（毫秒） |
+| `fresh_cooldown_ms` | `10000` | 同一用户触发实时刷新的冷却（毫秒） |
+| `detail_fresh` | `false` | 「详情」是否也触发实时上报（默认读缓存快照） |
+| `device_btn_per_row` | `5` | 设备按钮每行个数 |
+| `random_backdrop_image` | `true` | 卡片使用随机背景图 |
+| `auto_update_check` | `true` | 插件加载后自动检查一次更新 |
+| `github_repo` | `huliaiya/Mugshot` | 插件所在仓库 |
+| `update_branch` | `astrbot-plugin` | 插件发布分支 |
+| `github_mirror` | 空 | GitHub 加速地址（完整克隆地址或前缀） |
+| `allow_git_update` | `false` | 是否允许「更新」指令直接 git 拉取（关闭时只检查并提示去 WebUI 更新） |
+
+### 使用
+
+指令组 `/mugshot`：
+
+| 指令 | 说明 |
+| --- | --- |
+| `/mugshot 列表` | 所有已接入设备（紧凑列表，在线状态 / 最后上报），附设备按钮 |
+| `/mugshot 在干嘛` | 全部设备此刻在干嘛：并发触发实时上报后渲染 |
+| `/mugshot 查看 [设备名]` | 带设备名看单台实时状态；不带设备名看全部设备快照 |
+| `/mugshot 详情 [设备名]` | 设备完整字段与最近上报记录 |
+| `/mugshot 用过什么` | 最近 24 小时各设备用过的软件及时长 |
+| `/mugshot 状态` | 服务端健康状态、版本、插件提交与可用更新 |
+| `/mugshot 更新` | 检查插件更新（仅管理员；`allow_git_update` 开启时直接 git 拉取，需在 WebUI 重载生效） |
+| `/mugshot 更新日志` | 插件最近提交记录 |
+| `/mugshot 帮助` | 指令帮助卡片 |
+
+卡片回复走 AstrBot 的文转图服务，渲染失败时自动降级为纯文本；按钮回调在 QQ 官方、Telegram、飞书、钉钉、Discord、Slack 等平台可用，其他平台降级为文字提示。
+
+大模型工具（会话中由模型自动选择调用，无需指令）：
+
+| 工具 | 作用 |
+| --- | --- |
+| `mugshot_list_devices` | 列出所有设备及在线状态、最后上报、24 小时使用时长 |
+| `mugshot_device_status` | 查询指定设备的实时状态（参数 `device`、`fresh`） |
+| `mugshot_usage_stats` | 各设备最近 24 小时的应用使用统计 |
+| `mugshot_server_health` | 服务端版本、运行时长与在线设备数 |
+
 ## 分支说明
 
 | 分支 | 内容 | 用途 |
 | --- | --- | --- |
 | `master` | 完整源码：Android App、Go 服务端、TRSS-Yunzai 插件、文档与构建脚本 | 日常开发与提交目标，Issue/PR 请提交到这里 |
 | `main` | CI 从 `master` 的 `plugins/mugshot` 自动生成的孤儿快照，根目录即插件本体 | 供 Yunzai 直接 `git clone -b main` 安装，也是插件自更新的拉取源 |
+| `astrbot-plugin` | CI 从 `master` 的 `plugins/astrbot_plugin_mugshot` 自动生成的孤儿快照，根目录即插件本体 | 供 AstrBot 直接 `git clone -b astrbot-plugin` 安装，也是插件自更新的拉取源 |
 
-`main` 是只读快照分支，每次推送到 `master` 时由 GitHub Actions 强制覆盖，直接修改会在下次同步时丢失。
+`main` 与 `astrbot-plugin` 都是只读快照分支，每次推送到 `master` 时由 GitHub Actions 强制覆盖，直接修改会在下次同步时丢失。
 
 ## 快速开始
 
 1. 部署 `mugshot-server`（Ubuntu / Debian 13 / Windows 10+ / Docker，ARM64、x86_64 与 NAS 常见 armv7 均支持）：`.deb` 直接 `sudo apt install ./xxx.deb`（Debian 13 选文件名带 `_debian13` 的包），装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart`；Windows 解压 zip 后双击 `start-server.bat`；Docker/NAS 用多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7）或 `server/docker-compose.yml` 一键起；管理只走「Mugshot 管理」App 与桌面 GUI，浏览器管理面板默认停用（需要时在 `config.json` 写 `"webui_enabled": true` 开启 `/ui/`），详见 `docs/DEPLOY.md`
 2. 安装插件到 TRSS-Yunzai 的 `plugins/` 目录：`git clone -b main https://github.com/huliaiya/Mugshot.git mugshot`（`main` 分支根目录即插件本体，完整源码在 `master`），配置 `config/mugshot.yaml`（服务端地址与 Token，与 App 共用同一个）
-3. 安装 Android APK（Release 下载，均已签名，两个包可同时安装）：
+3. （可选）安装 AstrBot 插件：`cd <AstrBot 目录>/data/plugins && git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`，在 WebUI「插件」页启用并填写服务端地址与 Token，详见下文「AstrBot 插件」
+4. 安装 Android APK（Release 下载，均已签名，两个包可同时安装）：
    - **上报端** `Mugshot-<版本>-release.apk`（包名 `com.Mugshot.huli`）：装在要上报的手机上，同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
    - **管理端** `Mugshot-Manager-<版本>-release.apk`（包名 `com.Mugshot.manager`）：装在任意手机上，填服务端地址与 Token 即可远程查看设备、查看运行日志、修改配置（原生界面，毛玻璃风格）
 
@@ -148,6 +215,7 @@ alias: "群主"
 | Android APK（上报端 + 管理端） | GitHub Actions `build-android.yml`，或本地 `cd android && ./gradlew assembleRelease` |
 | mugshot-server Linux | GitHub Actions `build-linux`（ARM64 与 x86_64 矩阵构建），每种架构产出 `.deb`（`apt install` 即装）、`.tar.gz`、裸二进制与 GUI；本地 `cd server && CGO_ENABLED=0 go build` |
 | 插件 | 纯源码，无构建步骤；Release 附带 `mugshot-plugin_<版本>.tar.gz`，插件内容同时自动同步到 `main` 分支（可直接 `git clone -b main` 安装） |
+| AstrBot 插件 | 纯源码，无构建步骤；插件内容自动同步到 `astrbot-plugin` 分支（可直接 `git clone -b astrbot-plugin` 安装） |
 
 三端均内置更新检查（启动时与每日一次，GitHub Releases，主源失败自动尝试备用源）与手动更新入口。
 
