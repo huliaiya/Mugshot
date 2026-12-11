@@ -1,6 +1,6 @@
 # Mugshot 插件（TRSS-Yunzai）
 
-基于 TRSS-Yunzai 的设备状态远程查看插件。群成员在 QQ 群内发送指令，即可查看群主 Android 设备的当前使用状态：正在使用什么 App、屏幕是否亮着、电量、充电状态、网络类型、设备名称等。支持多台设备，每台设备在 App 内自定义名称，群内按设备名查询。
+基于 TRSS-Yunzai 的设备状态远程查看插件。群成员在 QQ 群内发送指令，即可查看群主 Android 设备的当前使用状态：正在使用什么 App、屏幕是否亮着、电量、充电状态、网络类型、后台应用（含小窗/悬浮窗）、设备名称等。支持多台设备，每台设备在 App 内自定义名称，群内按设备名查询；App 可选连接 HryFine 蓝牙手表，卡片一并展示步数、心率、血压、血氧与睡眠。
 
 本仓库 `main` 分支根目录即插件本体（用于直接克隆安装）。服务端与安卓端的完整项目见 `master` 分支。
 
@@ -47,6 +47,7 @@ git clone -b main https://github.com/huliaiya/Mugshot.git mugshot
 | `fresh_cooldown_ms` | `10000` | 同一用户重复触发实时上报的最小间隔（毫秒），冷却期内自动展示缓存数据 |
 | `device_btn_per_row` | `5` | 设备选择卡片每行放几个按钮（最多 10） |
 | `github_repo` | `huliaiya/Mugshot` | 插件更新时若插件目录的 git 没有 origin，则回退到此仓库拉取 main 分支（格式 `owner/repo`） |
+| `github_mirror` | 空 | GitHub 加速地址（完整克隆地址或前缀）；直连失败时也会自动尝试公共镜像 |
 | `auto_update_check` | `true` | 启动时与每日 9 点检查更新（仅写日志提示，不自动更新） |
 
 ### 锅巴面板（Guoba）
@@ -62,6 +63,7 @@ git clone -b main https://github.com/huliaiya/Mugshot.git mugshot
 | `#群主查看 [设备名]` | 带设备名查询单台实时状态（fresh），设备离线或超时降级返回 cache 数据；不带设备名渲染全部设备快照 | 所有人 |
 | `#群主在干嘛` | 渲染全部设备此刻的状态与信息（在线、正在使用的软件、电量、屏幕、网络等），并发触发一轮实时上报后渲染成图片 | 所有人 |
 | `#群主详情 [设备名]` | 返回完整字段状态卡片 | 所有人 |
+| `#群主用过什么` | 各设备最近 24 小时用过的软件及时长（按前台时长排序，含占比条） | 所有人 |
 | `#群主状态` | 查看服务端健康状态与版本、可用更新 | 所有人 |
 | `#群主更新` | 用宿主更新机制更新插件本体：自动拉取源码、按需安装依赖并按宿主逻辑重启（与 Mugshot 服务端无关） | Master |
 | `#群主更新日志` | 查看插件最近提交记录 | 所有人 |
@@ -87,6 +89,23 @@ git clone -b main https://github.com/huliaiya/Mugshot.git mugshot
 - 卡片风格为随机背景图（`https://t.alcy.cc/mp`，5 分钟自动更换，获取失败回退渐变底色）+ 半透明毛玻璃面板 + 彩色文字：每张卡片随机一组色板，标题渐变字、标签与数值按色板着色
 - 出图为 PNG 并按 2 倍缩放渲染（zoom: 2），文字清晰无压缩噪点
 - 实时上报有冷却（`fresh_cooldown_ms`），同一用户短时间内重复触发会自动展示缓存数据，避免频繁唤醒手机
+
+## 目录结构
+
+```
+index.js              指令注册、按钮回调、渲染与发送
+guoba.support.js      锅巴面板（Guoba）可视化配置支持
+package.json         包信息
+model/alias.js        指令别名解析与固定指令判定
+model/backdrop.js     卡片随机背景图
+model/buttons.js      QQBot 按钮构造
+model/config.js       配置读写
+model/format.js       上报数据 -> 模板字段
+model/render.js       状态卡片图片渲染
+model/server.js       服务端 HTTP / WebSocket 客户端
+model/updater.js      更新检查与更新日志
+resources/html/       8 个状态卡片模板
+```
 
 ## 更新
 

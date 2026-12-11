@@ -1,15 +1,16 @@
 # Mugshot
 
-基于 TRSS-Yunzai 的设备状态远程查看系统。群成员在 QQ 群内发送指令，即可查看群主 Android 设备的当前使用状态：正在使用什么 App、屏幕是否亮着、电量、电池温度、充电状态、网络类型、设备名称等，还能看到同时可见的分屏/小窗应用、后台运行中的应用，以及最近 24 小时各应用的使用时长。支持多台 Android 设备同时接入，每台设备可在 App 内自定义名称，群内指令按设备名查询；App 还可选连接 HryFine 蓝牙手表，把步数、心率、血压、血氧与睡眠一并纳入状态卡片。
+基于 TRSS-Yunzai 的设备状态远程查看系统。群成员在 QQ 群内发送指令，即可查看群主 Android 设备的当前使用状态：正在使用什么 App、屏幕是否亮着、电量、电池温度、充电状态、网络类型、设备名称等，还能看到后台应用（含小窗/悬浮窗），以及最近 24 小时各应用的使用时长。支持多台 Android 设备同时接入，每台设备可在 App 内自定义名称，群内指令按设备名查询；App 还可选连接 HryFine 蓝牙手表，把步数、心率、血压、血氧与睡眠一并纳入状态卡片。
 
-## 三个组件
+## 组件
 
 | 组件 | 目录 | 说明 |
 | --- | --- | --- |
-| Mugshot（Android 上报端） | `android/` | Kotlin 应用，采集前台应用、分屏/小窗可见应用、后台应用、屏幕状态、电量与电池温度、充电、网络类型与最近 24 小时应用使用时长，通过 WebSocket 定时上报，并响应服务端按需上报指令；可选连接 HryFine 蓝牙手表，一并上报步数、心率、血压、血氧与睡眠；内置"运行日志"页，默认只看本次运行，可切换最近 24 小时历史 |
-| mugshot-server（Linux 服务端） | `server/` | Go 编写，Ubuntu / Debian 13 的 ARM64 与 x86_64 均有预编译包，接收多设备上报、维护设备在线状态表、提供 HTTP 查询 API 与 WebSocket 长连接、支持向设备下发 `request_report` 按需上报指令 |
+| Mugshot（Android 上报端） | `android/` | Kotlin 应用，采集前台应用、后台应用（含小窗/悬浮窗）、屏幕状态、电量与电池温度、充电、网络类型与最近 24 小时应用使用时长，通过 WebSocket 定时上报，并响应服务端按需上报指令；可选连接 HryFine 蓝牙手表，一并上报步数、心率、血压、血氧与睡眠；内置"运行日志"页，默认只看本次运行，可切换最近 24 小时历史 |
+| Mugshot（Android 管理端） | `android/manager/` | Kotlin 应用，填服务端地址与 Token 即可远程查看在线设备、运行日志、下发手表心率/血压/血氧测量并查看结果，原生界面、毛玻璃风格 |
+| mugshot-server（Linux 服务端） | `server/` | Go 编写，Ubuntu / Debian 13 的 ARM64 与 x86_64 均有预编译包，接收多设备上报、维护设备在线状态表、提供 HTTP 查询 API 与 WebSocket 长连接、支持向设备下发 `request_report` 按需上报指令；桌面端自带图形管理面板（GUI） |
 | Mugshot（TRSS-Yunzai 插件） | `plugins/mugshot/` | ESM 插件，连接服务端，接收 QQ 群指令，渲染状态卡片图片并通过 QQBot 按钮交互 |
-| Mugshot（AstrBot 插件） | `plugins/astrbot_plugin_mugshot/` | AstrBot 插件，`/mugshot` 指令组渲染状态卡片，并注册 4 个工具供大模型直接调用 |
+| Mugshot（AstrBot 插件） | `plugins/astrbot_plugin_mugshot/` | AstrBot 插件，`/mugshot` 指令组渲染状态卡片，并注册 7 个工具供大模型直接调用 |
 
 ## 架构
 
@@ -125,7 +126,7 @@ alias: "群主"
 
 ## AstrBot 插件
 
-`plugins/astrbot_plugin_mugshot/` 是 Mugshot 的 AstrBot 版本：指令回复渲染为图片卡片，同时注册 4 个工具供大模型直接调用。
+`plugins/astrbot_plugin_mugshot/` 是 Mugshot 的 AstrBot 版本：指令回复渲染为图片卡片，同时注册 7 个工具供大模型直接调用。
 要求 AstrBot `>= 4.30.0`（工具接口按该版本编写，不兼容更早版本）。
 
 ### 安装
