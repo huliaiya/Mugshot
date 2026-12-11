@@ -1,0 +1,68 @@
+{
+  "server_url": {
+    "type": "string",
+    "description": "mugshot-server 地址",
+    "default": "http://127.0.0.1:8080"
+  },
+  "token": {
+    "type": "string",
+    "description": "统一 Token（需与服务端、App 一致；本机部署时留空会自动从服务端读取）",
+    "default": "",
+    "secret": true
+  },
+  "fresh_timeout_ms": {
+    "type": "int",
+    "description": "实时刷新等待设备上报的超时（毫秒）",
+    "default": 8000
+  },
+  "fresh_cooldown_ms": {
+    "type": "int",
+    "description": "同一用户触发实时刷新的冷却时间（毫秒）",
+    "default": 10000
+  },
+  "detail_fresh": {
+    "type": "bool",
+    "description": "「详情」指令是否也触发实时上报（默认读缓存快照）",
+    "default": false
+  },
+  "device_btn_per_row": {
+    "type": "int",
+    "description": "设备按钮每行个数",
+    "default": 5,
+    "slider": {
+      "min": 1,
+      "max": 10,
+      "step": 1
+    }
+  },
+  "random_backdrop_image": {
+    "type": "bool",
+    "description": "卡片使用随机背景图（关闭后只用渐变背景）",
+    "default": true
+  },
+  "auto_update_check": {
+    "type": "bool",
+    "description": "插件加载后自动检查一次更新",
+    "default": true
+  },
+  "github_repo": {
+    "type": "string",
+    "description": "插件所在的 GitHub 仓库（owner/repo）",
+    "default": "huliaiya/Mugshot"
+  },
+  "update_branch": {
+    "type": "string",
+    "description": "插件发布分支（CI 把插件目录发布到该分支）",
+    "default": "astrbot"
+  },
+  "github_mirror": {
+    "type": "string",
+    "description": "GitHub 加速地址（可填完整克隆地址或前缀，留空则直连并依次尝试内置镜像）",
+    "default": ""
+  },
+  "allow_git_update": {
+    "type": "bool",
+    "description": "允许「/mugshot 更新」直接 git 拉取更新（关闭时仅检查并提示去 WebUI 更新）",
+    "default": false
+  }
+}

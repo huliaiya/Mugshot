@@ -1,0 +1,174 @@
+"""供大模型直接调用的工具（FunctionTool）。
+
+工具把设备数据以纯文本返回给模型，由模型组织回答；指令侧（main.py）才渲染图片卡片。
+注册方式见 main.py：self.context.add_llm_tools(*build_tools())。
+"""
+
+from astrbot.api import FunctionTool, ToolExecResult
+from astrbot.api.agents import AstrAgentContext, ContextWrapper
+from pydantic import Field
+from pydantic.dataclasses import dataclass
+
+from .format import (
+    device_view,
+    format_minutes,
+    format_uptime,
+    sort_devices_by_usage,
+    status_view,
+    usage_total_minutes,
+    usage_view,
+)
+from .server import client as server
+
+
+@dataclass
+class MugshotDevicesTool(FunctionTool[AstrAgentContext]):
+    """列出所有已接入设备。"""
+
+    name: str = "mugshot_list_devices"
+    description: str = (
+        "列出 Mugshot 平台上所有已接入的 Android 设备及其在线状态、型号、最后上报时间。"
+        "当用户询问「有哪些设备」「我的手机/平板在不在」时调用。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {"type": "object", "properties": {}, "required": []}
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        try:
+            resp = await server.get_devices()
+        except Exception as err:
+            return f"获取设备列表失败：{err}"
+        devices = sort_devices_by_usage(resp.get("devices") or [])
+        if not devices:
+            return "目前没有任何设备接入。"
+        lines = [f"共 {len(devices)} 台设备："]
+        for d in devices:
+            v = device_view(d)
+            lines.append(
+                f"- {v['device_name']}（{v['device_model']}，{v['device_id_short']}）："
+                f"{'在线' if v['online'] else '离线'}，"
+                f"最后上报 {v['last_report_ago']}，"
+                f"24 小时使用 {format_minutes(usage_total_minutes(d))}"
+            )
+        return "\n".join(lines)
+
+
+@dataclass
+class MugshotDeviceStatusTool(FunctionTool[AstrAgentContext]):
+    """查询单台设备的当前状态。"""
+
+    name: str = "mugshot_device_status"
+    description: str = (
+        "查询某台 Mugshot 设备的当前状态：正在使用的应用、屏幕、电量、充电、网络、温度、手表数据等。"
+        "当用户询问某台设备「在干嘛」「状态」「电量」「现在用什么」时调用。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "description": "设备名称或设备 ID，可用 mugshot_list_devices 查询。",
+                },
+                "fresh": {
+                    "type": "boolean",
+                    "description": "是否唤醒设备立即上报实时数据（较慢）。默认 false，使用最近一次上报。",
+                },
+            },
+            "required": ["device"],
+        }
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        device = str(kwargs.get("device") or "").strip()
+        if not device:
+            return "缺少参数 device（设备名称或设备 ID）。"
+        try:
+            resp = await server.get_status(device, bool(kwargs.get("fresh")))
+        except Exception as err:
+            return f"查询设备 {device} 失败：{err}"
+
+        v = status_view(resp)
+        lines = [
+            f"设备：{v['device_name']}（{v['device_model']}，{v['device_id_short']}）",
+            f"在线：{'是' if v['online'] else '否'}；最后心跳：{v['last_heartbeat_ago']}",
+            f"正在使用：{v['foreground_app']}",
+            f"屏幕：{v['screen']}；电量：{v['battery_text']}（{v['charging']}）；温度：{v['temp_text']}",
+            f"网络：{v['network']}",
+            f"后台应用：{v['background_text'] or '无'}",
+            f"24 小时：{v['usage_detail_text'] or '无数据'}",
+            f"数据来源：{v['source_text']}（{v['report_time']}）",
+        ]
+        if v.get("watch_on"):
+            lines.append(f"手表：{v['watch_name']} {v['watch_state_text']}，{v['watch_line']}")
+        if v.get("note"):
+            lines.append(f"备注：{v['note']}")
+        return "\n".join(lines)
+
+
+@dataclass
+class MugshotUsageTool(FunctionTool[AstrAgentContext]):
+    """查询各设备 24 小时使用统计。"""
+
+    name: str = "mugshot_usage_stats"
+    description: str = (
+        "查询各 Mugshot 设备最近 24 小时使用过的应用及时长。"
+        "当用户询问「今天用手机干了什么」「用了多久」「哪些应用用得最多」时调用。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {"type": "object", "properties": {}, "required": []}
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        try:
+            resp = await server.get_devices()
+        except Exception as err:
+            return f"获取设备列表失败：{err}"
+        devices = sort_devices_by_usage(resp.get("devices") or [])
+        if not devices:
+            return "目前没有任何设备接入。"
+        lines = []
+        for d in devices:
+            v = usage_view(d)
+            if v["has_data"]:
+                apps = "、".join(f"{a['app']} {a['time']}" for a in v["apps"])
+                lines.append(f"- {v['device_name']}：合计 {v['total_text']}（{apps}）")
+            else:
+                lines.append(f"- {v['device_name']}：暂无记录")
+        return "最近 24 小时使用统计：\n" + "\n".join(lines)
+
+
+@dataclass
+class MugshotServerHealthTool(FunctionTool[AstrAgentContext]):
+    """查询服务端健康状态。"""
+
+    name: str = "mugshot_server_health"
+    description: str = (
+        "查询 Mugshot 服务端健康状态：版本、运行时长、在线设备数。"
+        "当用户询问服务端是否正常、服务端版本号时调用。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {"type": "object", "properties": {}, "required": []}
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        try:
+            health = await server.get_health()
+        except Exception as err:
+            return f"服务端不可达：{err}"
+        return (
+            f"Mugshot 服务端：{'正常' if health.get('ok') else '异常'}；"
+            f"版本 {health.get('version') or '未知'}（go {health.get('go') or '-'}）；"
+            f"运行时长 {format_uptime(health.get('uptime_sec'))}；"
+            f"在线设备 {health.get('devices_online') or 0}/{health.get('devices_total') or 0}"
+        )
+
+
+def build_tools():
+    return [
+        MugshotDevicesTool(),
+        MugshotDeviceStatusTool(),
+        MugshotUsageTool(),
+        MugshotServerHealthTool(),
+    ]
