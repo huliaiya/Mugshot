@@ -22,6 +22,15 @@ class ApiClient(baseUrl: String, private val token: String) {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    // 测量要等手表实测一次（可达两分钟），单独放宽读超时
+    private val measureClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(140, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
     private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val rb = Request.Builder()
             .url(base + path)
@@ -71,5 +80,53 @@ class ApiClient(baseUrl: String, private val token: String) {
     /** 设备管理：hide（移除，保留历史）/ unhide（恢复）/ delete（彻底删除）。 */
     fun deviceAction(id: String, action: String) {
         call("/devices", "POST", JSONObject().put("device", id).put("action", action))
+    }
+
+    /**
+     * 下发手表测量命令（heart_rate / blood_pressure / spo2），等设备测完上报后返回读数。
+     * 走独立的长超时客户端，避免普通 15s 读超时中断测量。
+     */
+    fun measure(id: String, kind: String): MeasureResult {
+        val body = JSONObject()
+            .put("device", id)
+            .put("measure", kind)
+            .put("timeout_ms", 130000)
+        val req = Request.Builder()
+            .url(base + "/measure")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody(jsonType))
+            .build()
+        measureClient.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+            if (resp.code == 401) throw ApiException(401, "令牌无效或已被轮换，请重新填写 Token")
+            if (!resp.isSuccessful) {
+                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" })
+            }
+            return parseMeasure(json)
+        }
+    }
+
+    private fun parseMeasure(json: JSONObject): MeasureResult {
+        val watch = pickWatch(json)
+        return MeasureResult(
+            ok = json.optBoolean("ok"),
+            source = json.optString("data_source"),
+            error = json.optString("error").ifBlank { json.optString("note") },
+            watchConnected = watch?.optBoolean("connected") ?: false,
+            watchName = watch?.optString("name") ?: "",
+            heartRate = watch?.optInt("heart_rate", 0) ?: 0,
+            spo2 = watch?.optInt("spo2", 0) ?: 0,
+            bpText = watch?.optString("blood_pressure") ?: "",
+        )
+    }
+
+    /** 手表数据可能在设备视图的 last_report，或 /measure 直接带回的 report 里。 */
+    private fun pickWatch(json: JSONObject): JSONObject? {
+        val device = json.optJSONObject("device")
+        val report = json.optJSONObject("report")
+        var payload = device?.optJSONObject("last_report")?.optJSONObject("payload")
+        if (payload == null) payload = report?.optJSONObject("payload")
+        return payload?.optJSONObject("watch")
     }
 }

@@ -93,6 +93,18 @@ data class SaveResult(
     }
 }
 
+/** 一次测量结果：从 POST /measure 响应里解析手表最新读数。 */
+data class MeasureResult(
+    val ok: Boolean,
+    val source: String, // live / cache / none
+    val error: String,
+    val watchConnected: Boolean,
+    val watchName: String,
+    val heartRate: Int,
+    val spo2: Int,
+    val bpText: String,
+)
+
 /** 服务器健康信息，对应 GET /health。 */
 data class Health(
     val version: String,

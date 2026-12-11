@@ -96,17 +96,79 @@ class DevicesFragment : Fragment() {
     }
 
     private fun showActions(d: DeviceItem) {
-        val options = arrayOf("从列表移除（保留历史）", "彻底删除")
+        val options = arrayOf(
+            "测心率",
+            "测血压",
+            "测血氧",
+            "从列表移除（保留历史）",
+            "彻底删除",
+        )
         AlertDialog.Builder(requireContext())
             .setTitle(d.name)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> doAction(d, "hide")
-                    1 -> confirmDelete(d)
+                    0 -> doMeasure(d, "heart_rate", "心率")
+                    1 -> doMeasure(d, "blood_pressure", "血压")
+                    2 -> doMeasure(d, "spo2", "血氧")
+                    3 -> doAction(d, "hide")
+                    4 -> confirmDelete(d)
                 }
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    // ---- 手表测量 ----
+
+    private var progress: AlertDialog? = null
+
+    private fun doMeasure(d: DeviceItem, kind: String, label: String) {
+        progress?.dismiss()
+        progress = AlertDialog.Builder(requireContext())
+            .setMessage("正在让「${d.name}」的手表测量$label，请稍候…")
+            .setCancelable(false)
+            .show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(Prefs.serverUrl, Prefs.token).measure(d.id, kind)
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            progress?.dismiss()
+            progress = null
+            when (result) {
+                is MeasureResult -> showMeasureResult(d, label, result)
+                is Exception -> Toast.makeText(
+                    requireContext(), "测量失败：${result.message}", Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun showMeasureResult(d: DeviceItem, label: String, r: MeasureResult) {
+        val lines = mutableListOf<String>()
+        if (!r.watchConnected) {
+            lines += "手表未连接，未取得本次测量读数。"
+        } else {
+            val watchName = r.watchName.ifBlank { "已连接" }
+            lines += "手表：$watchName"
+            if (r.heartRate > 0) lines += "心率：${r.heartRate} bpm"
+            if (r.bpText.isNotBlank()) lines += "血压：${r.bpText}"
+            if (r.spo2 > 0) lines += "血氧：${r.spo2}%"
+        }
+        if (!r.ok) {
+            lines += "结果：${r.error.ifBlank { "未取得本次新读数（来源：${r.source.ifBlank { "无" }}）" }}"
+        } else {
+            lines += "数据来源：${r.source}"
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("测量结果 · ${d.name}（$label）")
+            .setMessage(lines.joinToString("\n"))
+            .setPositiveButton("好", null)
+            .show()
+        load(showSpinner = false)
     }
 
     private fun confirmDelete(d: DeviceItem) {

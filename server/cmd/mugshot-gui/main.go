@@ -63,6 +63,33 @@ type devicesResp struct {
 	Devices []deviceRow `json:"devices"`
 }
 
+type measureWatch struct {
+	Connected bool   `json:"connected"`
+	Name      string `json:"name"`
+	HeartRate int    `json:"heart_rate"`
+	Spo2      int    `json:"spo2"`
+	BP        string `json:"blood_pressure"`
+}
+
+type measureResp struct {
+	OK         bool   `json:"ok"`
+	DataSource string `json:"data_source"`
+	Error      string `json:"error"`
+	Note       string `json:"note"`
+	Device     struct {
+		LastReport struct {
+			Payload struct {
+				Watch measureWatch `json:"watch"`
+			} `json:"payload"`
+		} `json:"last_report"`
+	} `json:"device"`
+	Report struct {
+		Payload struct {
+			Watch measureWatch `json:"watch"`
+		} `json:"payload"`
+	} `json:"report"`
+}
+
 type versionResp struct {
 	Version string `json:"version"`
 	Latest  string `json:"latest"`
@@ -139,6 +166,42 @@ func (c *client) postJSON(path string, body any) ([]byte, error) {
 		return nil, err
 	}
 	return c.doWithBody(http.MethodPost, path, true, data)
+}
+
+// postMeasure 用于测量接口：单独长超时，带 JSON 请求体，等手表实测一次后返回。
+func (c *client) postMeasure(path string, body any, timeout time.Duration) ([]byte, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: timeout}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(c.base, "/")+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok := c.token(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized && c.refresh != nil {
+		if newTok, rerr := c.refresh(); newTok != "" && rerr == nil {
+			c.setToken(newTok)
+			return c.postMeasure(path, body, timeout)
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, httpError(resp.StatusCode, out)
+	}
+	return out, nil
 }
 
 func (c *client) doWithBody(method, path string, needAuth bool, body []byte) ([]byte, error) {
@@ -1399,9 +1462,13 @@ func (u *ui) deviceRowWidget(r deviceRow) fyne.CanvasObject {
 		restore := widget.NewButton("恢复", func() { u.deviceAction(r, "unhide") })
 		return container.NewBorder(nil, nil, nil, restore, line)
 	}
+	hr := widget.NewButton("心率", func() { u.measureDevice(r, "heart_rate", "心率") })
+	bp := widget.NewButton("血压", func() { u.measureDevice(r, "blood_pressure", "血压") })
+	spo := widget.NewButton("血氧", func() { u.measureDevice(r, "spo2", "血氧") })
 	remove := widget.NewButton("移除", func() { u.confirmDeviceAction(r, "hide") })
 	del := widget.NewButton("删除", func() { u.confirmDeviceAction(r, "delete") })
-	return container.NewBorder(nil, nil, nil, container.NewHBox(remove, del), line)
+	ops := container.NewHBox(hr, bp, spo, remove, del)
+	return container.NewBorder(nil, nil, nil, ops, line)
 }
 
 // confirmDeviceAction 二次确认后执行设备管理操作。
@@ -1440,6 +1507,71 @@ func (u *ui) deviceAction(r deviceRow, action string) {
 		}
 	})
 	u.refreshDevices()
+}
+
+// measureDevice 下发手表测量命令（心率/血压/血氧），等设备测完上报后弹出读数结果。
+func (u *ui) measureDevice(r deviceRow, kind, label string) {
+	cli := u.client()
+	go func() {
+		fyne.Do(func() {
+			if u.devResult != nil {
+				u.devResult.SetText("正在让「" + r.DeviceName + "」的手表测量" + label + "…")
+			}
+		})
+		body := map[string]any{"device": r.DeviceID, "measure": kind, "timeout_ms": 130000}
+		data, err := cli.postMeasure("/measure", body, 140*time.Second)
+		var mr measureResp
+		if err == nil {
+			_ = json.Unmarshal(data, &mr)
+		}
+		fyne.Do(func() {
+			if err != nil {
+				if u.devResult != nil {
+					u.devResult.SetText("测量失败：" + err.Error())
+				}
+				dialog.NewError(fmt.Errorf("测量失败：%v", err), u.win).Show()
+				return
+			}
+			w := mr.Device.LastReport.Payload.Watch
+			if w.HeartRate == 0 && w.Spo2 == 0 && w.BP == "" {
+				w = mr.Report.Payload.Watch
+			}
+			var lines []string
+			if !w.Connected {
+				lines = append(lines, "手表未连接，未取得本次测量读数。")
+			} else {
+				name := w.Name
+				if name == "" {
+					name = "已连接"
+				}
+				lines = append(lines, "手表："+name)
+				if w.HeartRate > 0 {
+					lines = append(lines, fmt.Sprintf("心率：%d bpm", w.HeartRate))
+				}
+				if w.BP != "" {
+					lines = append(lines, "血压："+w.BP)
+				}
+				if w.Spo2 > 0 {
+					lines = append(lines, fmt.Sprintf("血氧：%d%%", w.Spo2))
+				}
+			}
+			if !mr.OK {
+				reason := mr.Error
+				if reason == "" {
+					reason = mr.Note
+				}
+				lines = append(lines, "结果："+reason)
+			} else {
+				lines = append(lines, "数据来源："+mr.DataSource)
+			}
+			text := strings.Join(lines, "\n")
+			if u.devResult != nil {
+				u.devResult.SetText(text)
+			}
+			dialog.NewInformation("测量结果 · "+r.DeviceName+"（"+label+"）", text, u.win).Show()
+		})
+		u.refreshDevices()
+	}()
 }
 
 func deviceSig(rows []deviceRow) string {
