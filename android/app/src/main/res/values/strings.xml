@@ -34,7 +34,7 @@
     <string name="perm_name_notification">通知权限</string>
     <string name="home_section_shizuku">Shizuku 增强（可选）</string>
     <string name="home_section_lsp">LSPosed 模块（可选）</string>
-    <string name="lsp_hint">在 LSPosed 中勾选「系统」作用域后自动放行使用情况访问权限，无需手动授权；未安装或未启用时仍可手动授权使用</string>
+    <string name="lsp_hint">勾选「系统」作用域自动放行使用情况访问权限；勾选「设置」作用域在设置主页顶部注入 Mugshot 快捷入口。未安装或未启用时仍可手动授权使用</string>
     <string name="lsp_detecting">正在检测模块状态…</string>
     <string name="shizuku_hint">一键授权使用情况访问、加入电池/Doze 白名单并把待机桶设为 active，减少切到后台被系统断开</string>
     <string name="shizuku_not_running">未检测到运行中的 Shizuku</string>

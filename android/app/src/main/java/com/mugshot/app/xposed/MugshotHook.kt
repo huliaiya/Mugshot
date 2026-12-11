@@ -1,5 +1,16 @@
 package com.mugshot.app.xposed
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -8,29 +19,43 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.lang.reflect.Method
 
 /**
- * LSPosed 模块入口（务必只勾选「系统」作用域）。
+ * LSPosed 模块入口，按进程分流挂载两类作用域：
  *
- * 作用：在 system_server 里把 Mugshot 的 GET_USAGE_STATS（op 43）判定为允许，
- * 从而不需要在「设置 → 使用情况访问」里手动授权。
+ *  1. system_server（android / system）：在 AppOpsService 把 Mugshot 的 GET_USAGE_STATS
+ *     判定为允许，免去在「设置 → 使用情况访问」里手动授权。
+ *  2. 设置应用（com.xiaomi.misettings / com.android.settings）：在设置主页顶部注入
+ *     Mugshot 快捷入口卡片，点击直接拉起 Mugshot。
  *
  * 安全边界：
  *  - 只对 Mugshot 自身包名放行，其他应用不受影响；
- *  - 只改写 int 返回值的校验方法，void / 其他返回类型的方法不动返回值；
+ *  - 只改写 int 返回值的权限校验方法，void / 其他返回类型的方法不动返回值；
  *  - 未安装 LSPosed 或未勾选作用域时本类不会被加载。
  */
 class MugshotHook : IXposedHookLoadPackage {
 
     companion object {
         // system_server 在不同框架版本里的包名：旧版 LSPosed 记为 android，
-        // LSPosed 2.x 部分版本记为 system。两者都识别为系统进程，避免被作用域过滤掉。
+        // LSPosed 2.x 部分版本记为 system。两者都识别为系统进程。
         private const val SYSTEM_PACKAGE_ANDROID = "android"
         private const val SYSTEM_PACKAGE_SYSTEM = "system"
+
+        // 设置应用：小米 / MIUI / 澎湃为 com.xiaomi.misettings，AOSP 及其他 ROM 为
+        // com.android.settings。
+        private val SETTINGS_PACKAGES = setOf(
+            "com.xiaomi.misettings",
+            "com.android.settings",
+        )
+
         private const val OP_GET_USAGE_STATS = 43 // AppOpsManager.OP_GET_USAGE_STATS（AOSP 固定值）
         private const val OPSTR_GET_USAGE_STATS = "android:get_usage_stats"
         private const val OP_NONE = -1
         private const val MODE_ALLOWED = 0
         private const val APP_ID = "com.Mugshot.huli"
         private const val TAG = "[Mugshot]"
+
+        private const val ENTRY_TAG = "mugshot_entry_card"
+        private const val ENTRY_PROP_ACTIVE = "persist.mugshot.entry.active"
+        private const val ENTRY_PROP_TIME = "persist.mugshot.entry.time"
 
         private const val PROBE_BASE = com.mugshot.app.LspStatus.PROBE_BASE
         private const val PROBE_OP = com.mugshot.app.LspStatus.PROBE_OP
@@ -45,7 +70,16 @@ class MugshotHook : IXposedHookLoadPackage {
     private var apiVersion = 0
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (!isSystemServer(lpparam.packageName)) return
+        when {
+            isSystemServer(lpparam.packageName) -> hookSystemAppOps(lpparam)
+            isSettings(lpparam.packageName) -> hookSettingsEntry(lpparam)
+            else -> return
+        }
+    }
+
+    // ===================== 一、system_server：放行使用情况访问 =====================
+
+    private fun hookSystemAppOps(lpparam: XC_LoadPackage.LoadPackageParam) {
         apiVersion = try {
             XposedBridge.getXposedVersion()
         } catch (_: Throwable) {
@@ -167,12 +201,12 @@ class MugshotHook : IXposedHookLoadPackage {
     }
 
     /** 多字段名查找 AppOpsService 持有的 Context，兼容不同系统版本 */
-    private fun contextOf(service: Any?): android.content.Context? {
+    private fun contextOf(service: Any?): Context? {
         service ?: return null
         for (field in arrayOf("mContext", "context", "mPackageManager")) {
             try {
                 val v = XposedHelpers.getObjectField(service, field)
-                if (v is android.content.Context) return v
+                if (v is Context) return v
             } catch (_: Throwable) {
             }
         }
@@ -181,4 +215,113 @@ class MugshotHook : IXposedHookLoadPackage {
 
     private fun isMugshot(pkg: String): Boolean =
         pkg == APP_ID || pkg == "$APP_ID.debug" || pkg.startsWith("$APP_ID:")
+
+    // ===================== 二、设置应用：顶部注入快捷入口卡片 =====================
+
+    private fun isSettings(pkg: String?): Boolean = pkg != null && pkg in SETTINGS_PACKAGES
+
+    private fun hookSettingsEntry(lpparam: XC_LoadPackage.LoadPackageParam) {
+        val activityClass = try {
+            XposedHelpers.findClass("android.app.Activity", lpparam.classLoader)
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG 未找到 Activity 类：${t.message}")
+            return
+        }
+
+        val callback = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val activity = param.thisObject as? Activity ?: return
+                if (!isSettings(activity.packageName)) return
+                // 只在任务根 Activity（设置主页）注入，避免二级页面重复出现
+                if (!activity.isTaskRoot) return
+                val decor = activity.window?.decorView as? ViewGroup ?: return
+                if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
+
+                val card = buildEntryCard(activity)
+                decor.addView(card, 0)
+                publishEntryStatus()
+                XposedBridge.log("$TAG 已在设置主页注入 Mugshot 快捷入口")
+            }
+        }
+
+        try {
+            XposedBridge.hookAllMethods(activityClass, "onCreate", callback)
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG Hook 设置 onCreate 失败：${t.message}")
+        }
+    }
+
+    private fun buildEntryCard(activity: Activity): View {
+        val ctx: Context = activity
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val statusBar = statusBarHeight(ctx)
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = ENTRY_TAG
+            setPadding(dp(16), dp(14) + statusBar, dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(0xFF1F6FEB.toInt())
+                cornerRadius = dp(12).toFloat()
+            }
+            elevation = dp(4).toFloat()
+        }
+
+        val title = TextView(ctx).apply {
+            text = "Mugshot"
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val desc = TextView(ctx).apply {
+            text = "设备状态远程上报 · 点击打开 Mugshot"
+            setTextColor(0xCCFFFFFF.toInt())
+            textSize = 13f
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        val btn = TextView(ctx).apply {
+            text = "打开 Mugshot"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                setColor(0x33FFFFFF)
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), 0x66FFFFFF.toInt())
+            }
+            setOnClickListener { launchMugshot(ctx) }
+        }
+
+        root.addView(title)
+        root.addView(desc)
+        root.addView(btn)
+        return root
+    }
+
+    private fun launchMugshot(ctx: Context) {
+        val pm = ctx.packageManager
+        val intent = listOf(APP_ID, "$APP_ID.debug")
+            .firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) } ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(intent)
+    }
+
+    private fun statusBarHeight(ctx: Context): Int {
+        val res = ctx.resources
+        val id = res.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) res.getDimensionPixelSize(id) else 0
+    }
+
+    private fun publishEntryStatus() {
+        try {
+            val sp = XposedHelpers.findClass("android.os.SystemProperties", javaClass.classLoader)
+            val set = XposedHelpers.findMethodExact(sp, "set", String::class.java, String::class.java)
+            set.invoke(null, ENTRY_PROP_ACTIVE, "1")
+            set.invoke(null, ENTRY_PROP_TIME, System.currentTimeMillis().toString())
+        } catch (_: Throwable) {
+            // 设置进程可能受 SELinux 限制写不了 persist 属性，静默忽略
+        }
+    }
 }

@@ -58,6 +58,8 @@ object LspStatus {
         val filesAccessible: Boolean, // 框架目录是否可被当前身份读取（false=不可访问，不能当作不存在）
         val selfInjected: Boolean,
         val usageAccess: Boolean,
+        val entryActive: Boolean = false,
+        val entryFresh: Boolean = false,
     )
 
     private val MANAGERS = listOf(
@@ -78,6 +80,10 @@ object LspStatus {
     private const val PROP_HOOKS = "persist.mugshot.lsp.hooks"
     private const val PROP_VERSION = "persist.mugshot.lsp.version"
     private const val PROP_TIME = "persist.mugshot.lsp.time"
+
+    // 设置主页快捷入口注入状态（由设置进程内的模块写入）
+    private const val ENTRY_PROP_ACTIVE = "persist.mugshot.entry.active"
+    private const val ENTRY_PROP_TIME = "persist.mugshot.entry.time"
 
     private val timeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
@@ -145,6 +151,10 @@ object LspStatus {
         val fresh = active && updatedAt >= bootAt
         val propHooks = if (fresh) prop(PROP_HOOKS).toIntOrNull() ?: 0 else 0
 
+        val entryActive = prop(ENTRY_PROP_ACTIVE) == "1"
+        val entryTime = prop(ENTRY_PROP_TIME).toLongOrNull() ?: 0L
+        val entryFresh = entryActive && entryTime >= bootAt
+
         val (frameworkFiles, filesAccessible) = detectFramework(ctx)
         val injected = selfInjected()
         val usageAccess = StatusCollector.hasUsageAccess(ctx)
@@ -174,6 +184,8 @@ object LspStatus {
             filesAccessible = filesAccessible,
             selfInjected = injected,
             usageAccess = usageAccess,
+            entryActive = entryActive,
+            entryFresh = entryFresh,
         )
     }
 
@@ -220,15 +232,16 @@ object LspStatus {
             Stage.NOT_IN_SERVER ->
                 "模块已启用，但未进入 system_server；请确认作用域勾选「系统」后重启手机"
             Stage.MODULE_DISABLED ->
-                "框架已安装，但本模块未启用：请在 LSPosed 中启用 Mugshot、勾选「系统」作用域后重启"
+                "框架已安装，但本模块未启用：请在 LSPosed 中启用 Mugshot、按需勾选「系统 / 设置」作用域后重启"
             Stage.NOT_INSTALLED ->
-                "未检测到 LSPosed 框架；模块需要在「系统」作用域中启用"
+                "未检测到 LSPosed 框架；模块需要在「系统 / 设置」作用域中启用"
         }
         val usage = if (s.usageAccess) "已放行" else "需手动授权"
         val stamp = if (s.updatedAt > 0) "，模块写入于 ${timeFmt.format(Date(s.updatedAt))}" else ""
         val via = if (s.probePath.isNotBlank()) "（探针 ${s.probePath}）" else ""
         val caveat = if (!s.filesAccessible && !s.frameworkFiles) "（框架目录当前不可读，不代表未安装）" else ""
-        return "$head$via\n框架：$manager$caveat\n使用情况访问：$usage$stamp"
+        val entry = if (s.entryFresh) "设置入口：已注入" else "设置入口：未检测到注入"
+        return "$head$via\n框架：$manager$caveat\n使用情况访问：$usage$stamp\n$entry"
     }
 
     const val PROBE_OP = "android:mugshot_probe"
