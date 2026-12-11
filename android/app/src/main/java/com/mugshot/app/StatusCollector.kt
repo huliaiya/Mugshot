@@ -229,9 +229,12 @@ object StatusCollector {
         // 至今仍亮屏：把最后一段算到当前时刻
         if (screenOnAt > 0L) screenOnMs += (now - screenOnAt).coerceAtLeast(0L)
 
-        // 事件流一条都没读到且权限位也没放行：视为「这次没取到」，不覆盖缓存，
+        // 事件流一条都没读到：权限位也没放行时视为「这次没取到」，不覆盖缓存，
         // 避免重启后 Hook / 授权稍晚生效时空结果被钉死 30 分钟。
-        if (launches.isEmpty() && lastResume.isEmpty() && !hasUsageAccess(ctx)) return null
+        if (launches.isEmpty() && lastResume.isEmpty()) {
+            logUsageEmpty(ctx, "事件流 24 小时内没有任何活动事件")
+            if (!hasUsageAccess(ctx)) return null
+        }
 
         return EventStats(
             launches = launches,
@@ -285,7 +288,10 @@ object StatusCollector {
             null
         } ?: return null
         // 没有数据且权限位没放行：视为没取到，不覆盖缓存
-        if (usage.isEmpty() && !hasUsageAccess(ctx)) return null
+        if (usage.isEmpty()) {
+            logUsageEmpty(ctx, "24 小时使用时长统计为空")
+            if (!hasUsageAccess(ctx)) return null
+        }
         val stats = eventStats(ctx)
         return usage.values
             .asSequence()
@@ -512,10 +518,18 @@ object StatusCollector {
         exclude += foregroundPkg
         val result = LinkedHashSet<String>()
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-        val stats = try {
-            usm?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 30 * 60_000L, now)
-        } catch (_: Throwable) {
-            null
+        // 窗口逐级放宽（30 分钟 → 24 小时）：部分 ROM 短窗口查不到记录但长窗口有
+        var stats: List<android.app.usage.UsageStats>? = null
+        for (window in longArrayOf(30 * 60_000L, 24 * 60 * 60_000L)) {
+            val list = try {
+                usm?.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - window, now)
+            } catch (_: Throwable) {
+                null
+            }
+            if (!list.isNullOrEmpty()) {
+                stats = list
+                break
+            }
         }
         stats?.asSequence()
             ?.filter { it.lastTimeUsed > 0 && it.totalTimeInForeground > 0 }
@@ -591,29 +605,35 @@ object StatusCollector {
         return pkg
     }
 
-    /** 最近 5 分钟使用时长最高的应用包名（事件流无结果时的兜底） */
+    /**
+     * 统计兜底：取「最近一次被使用」的应用包名。
+     * 窗口逐级放宽（5 分钟 → 6 小时 → 24 小时）：部分 ROM 短窗口查不到记录但长窗口有，
+     * 宁可给出最近用过的应用，也不要直接显示未知。
+     */
     private fun topUsagePackage(ctx: Context, now: Long): String {
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return ""
-        val stats = try {
-            usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 5 * 60_000L, now)
-        } catch (_: Throwable) {
-            null
-        } ?: return ""
-        var best = ""
-        var bestTime = 0L
-        for (s in stats) {
-            // API 28+ 用前台使用时长；更低版本退回“最近使用时间”作为新鲜度近似
-            val t = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                s.totalTimeInForeground
-            } else {
-                s.lastTimeUsed
+        for (window in longArrayOf(5 * 60_000L, 6 * 60 * 60_000L, 24 * 60 * 60_000L)) {
+            val stats = try {
+                usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - window, now)
+            } catch (_: Throwable) {
+                null
+            } ?: continue
+            var best = ""
+            var bestTime = 0L
+            var bestFg = 0L
+            for (s in stats) {
+                val used = s.lastTimeUsed
+                // API 28+ 有前台使用时长；更低版本只能用最近使用时间
+                val fg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) s.totalTimeInForeground else used
+                if (used > bestTime || (used == bestTime && fg > bestFg)) {
+                    bestTime = used
+                    bestFg = fg
+                    best = s.packageName ?: ""
+                }
             }
-            if (t > bestTime) {
-                bestTime = t
-                best = s.packageName ?: ""
-            }
+            if (best.isNotEmpty() && bestTime > 0L) return best
         }
-        return best
+        return ""
     }
 
     /** 权限判定缓存：3 秒内复用，避免每次采集都做一次跨进程查询 */
@@ -681,6 +701,20 @@ object StatusCollector {
         usageAccessCache = granted
         usageAccessAt = now
         return granted
+    }
+
+    @Volatile
+    private var usageEmptyLoggedAt = 0L
+
+    /**
+     * 查询返回空时记一条运行日志（5 分钟最多一条），便于确认是不是 ROM 侧
+     * 「权限已放行但查不到数据」的情况；带上当前探测到的可用方式。
+     */
+    private fun logUsageEmpty(ctx: Context, what: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - usageEmptyLoggedAt in 0 until 300_000L) return
+        usageEmptyLoggedAt = now
+        LogStore.log("usage", "查询为空：$what；可用获取方式：${describeUsageSources(ctx)}")
     }
 
     /** 获取应用使用信息的几种方式；采集时谁实际可用就用谁 */
