@@ -165,10 +165,100 @@ class MugshotServerHealthTool(FunctionTool[AstrAgentContext]):
         )
 
 
+async def _measure(device: str, kind: str, label: str, value_key: str) -> str:
+    """下发测量命令并把结果整理成纯文本；设备测完会自动上报，服务端等到结果才返回。"""
+    if not device:
+        return "缺少参数 device（设备名称或设备 ID）。"
+    try:
+        resp = await server.request_measure(device, kind)
+    except Exception as err:
+        return f"让设备 {device} 测量{label}失败：{err}"
+
+    v = status_view(resp)
+    lines = [f"设备：{v['device_name']}（{v['device_model']}，{v['device_id_short']}）"]
+    if not v.get("watch_on"):
+        lines.append("该设备没有绑定手表，无法测量。")
+    elif not v.get("watch_connected"):
+        lines.append("手表当前未连接，无法测量。")
+    else:
+        lines.append(f"手表：{v['watch_name']}，{label}：{v.get(value_key) or '无数据'}")
+    lines.append(f"数据来源：{v['source_text']}（{v['report_time']}）")
+    if v.get("note"):
+        lines.append(f"备注：{v['note']}")
+    return "\n".join(lines)
+
+
+def _measure_params() -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "device": {
+                "type": "string",
+                "description": "设备名称或设备 ID，可用 mugshot_list_devices 查询。",
+            }
+        },
+        "required": ["device"],
+    }
+
+
+@dataclass
+class MugshotMeasureHeartRateTool(FunctionTool[AstrAgentContext]):
+    """让设备的手表测一次心率。"""
+
+    name: str = "mugshot_measure_heart_rate"
+    description: str = (
+        "让某台 Mugshot 设备连接的手表立即测量一次心率，测完设备会自动上报结果。"
+        "当用户要求「测心率」「看看现在心跳多少」时调用。测量可能需要一两分钟。"
+    )
+    parameters: dict = Field(default_factory=_measure_params)
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        return await _measure(
+            str(kwargs.get("device") or "").strip(), "heart_rate", "心率", "watch_heart_text"
+        )
+
+
+@dataclass
+class MugshotMeasureBloodPressureTool(FunctionTool[AstrAgentContext]):
+    """让设备的手表测一次血压。"""
+
+    name: str = "mugshot_measure_blood_pressure"
+    description: str = (
+        "让某台 Mugshot 设备连接的手表立即测量一次血压，测完设备会自动上报结果。"
+        "当用户要求「测血压」「量一下血压」时调用。测量可能需要一两分钟。"
+    )
+    parameters: dict = Field(default_factory=_measure_params)
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        return await _measure(
+            str(kwargs.get("device") or "").strip(), "blood_pressure", "血压", "watch_bp_text"
+        )
+
+
+@dataclass
+class MugshotMeasureSpo2Tool(FunctionTool[AstrAgentContext]):
+    """让设备的手表测一次血氧。"""
+
+    name: str = "mugshot_measure_spo2"
+    description: str = (
+        "让某台 Mugshot 设备连接的手表立即测量一次血氧饱和度，测完设备会自动上报结果。"
+        "当用户要求「测血氧」「看看血氧多少」时调用。测量可能需要一两分钟。"
+    )
+    parameters: dict = Field(default_factory=_measure_params)
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        return await _measure(
+            str(kwargs.get("device") or "").strip(), "spo2", "血氧", "watch_spo2_text"
+        )
+
+
 def build_tools():
     return [
         MugshotDevicesTool(),
         MugshotDeviceStatusTool(),
         MugshotUsageTool(),
         MugshotServerHealthTool(),
+        MugshotMeasureHeartRateTool(),
+        MugshotMeasureBloodPressureTool(),
+        MugshotMeasureSpo2Tool(),
     ]

@@ -264,6 +264,19 @@ class ServerClient:
             self._apply_device_snapshot(data["device"])
         return data
 
+    async def request_measure(self, device, kind, timeout_ms=130000):
+        """让服务端下发测量命令（heart_rate / blood_pressure / spo2），等设备测完自动上报后返回。
+
+        测量本身可能耗时一两分钟（手表要实际测一次），因此 HTTP 超时比普通查询长。
+        """
+        body = {"device": str(device or ""), "measure": str(kind or "")}
+        if timeout_ms:
+            body["timeout_ms"] = int(timeout_ms)
+        data = await self.request("/measure", method="POST", body=body, timeout_ms=int(timeout_ms) + 15000)
+        if isinstance(data, dict) and data.get("device"):
+            self._apply_device_snapshot(data["device"])
+        return data
+
     # ---- WebSocket 订阅 ----
 
     async def start_ws(self):

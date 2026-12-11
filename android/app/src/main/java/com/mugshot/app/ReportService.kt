@@ -95,9 +95,15 @@ class ReportService : Service(), WsClient.Listener {
 
     private var wsClient: WsClient? = null
 
+    /** 服务端测量命令的 request_id：结果落地后带着它上报，服务端据此把结果返回给调用方 */
+    @Volatile
+    private var pendingMeasureRequestId: String? = null
+
     /** 手表测量完成回调：服务存活时立刻补一次上报，界面是否在前台都不影响 */
     private val measuredListener: (String) -> Unit = { label ->
-        wsClient?.reportNow("手表${label}测量完成")
+        val rid = pendingMeasureRequestId
+        pendingMeasureRequestId = null
+        wsClient?.reportNow("手表${label}测量完成", rid)
     }
 
     /** 手表健康数据同步完成回调：同步拿到新步数后立即上报，插件无需等下一轮定时上报 */
@@ -147,7 +153,10 @@ class ReportService : Service(), WsClient.Listener {
 
         if (alreadyRunning && wsClient != null) return START_STICKY
         wsClient?.stop()
-        wsClient = WsClient(applicationContext, this).also { it.start() }
+        wsClient = WsClient(applicationContext, this).also {
+            it.onMeasureRequest = { kind, rid -> handleMeasureRequest(kind, rid) }
+            it.start()
+        }
         scheduleFallbackWork()
         isRunning = true
         currentState = WsClient.STATE_CONNECTING
@@ -156,6 +165,33 @@ class ReportService : Service(), WsClient.Listener {
         WatchManager.refreshAutoSync()
         // START_STICKY：进程被杀后系统重建服务（intent 为 null），上面已处理
         return START_STICKY
+    }
+
+    /** 服务端下发测量命令：触发手表测量，结果落地后带原 request_id 上报 */
+    private fun handleMeasureRequest(kind: String, requestId: String) {
+        val label = when (kind) {
+            "heart_rate" -> "心率"
+            "blood_pressure" -> "血压"
+            "spo2" -> "血氧"
+            else -> ""
+        }
+        if (label.isEmpty()) {
+            LogStore.log("service", "未知测量项 $kind，忽略")
+            return
+        }
+        val rid = requestId.ifEmpty { null }
+        if (!WatchManager.snapshot().connected) {
+            LogStore.log("service", "收到测量${label}请求，但手表未连接：直接上报当前数据")
+            wsClient?.reportNow("测量${label}请求（手表未连接）", rid)
+            return
+        }
+        pendingMeasureRequestId = rid
+        when (kind) {
+            "heart_rate" -> WatchManager.measureHeartRate()
+            "blood_pressure" -> WatchManager.measureBloodPressure()
+            "spo2" -> WatchManager.measureSpo2()
+        }
+        LogStore.log("service", "已按服务端请求触发手表测量：$label")
     }
 
     override fun onDestroy() {
