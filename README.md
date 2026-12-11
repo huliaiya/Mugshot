@@ -130,14 +130,14 @@ alias: "群主"
 
 ### 安装
 
-插件内容由 CI 发布到 [`astrbot-plugin`](https://github.com/huliaiya/Mugshot/tree/astrbot-plugin) 分支（分支根目录即插件目录），克隆到 AstrBot 的插件目录即可：
+插件内容由 CI 发布到 [`atae`](https://github.com/huliaiya/Mugshot/tree/atae) 分支（分支根目录即插件目录），克隆到 AstrBot 的插件目录即可：
 
 ```bash
 cd <AstrBot 目录>/data/plugins
-git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
+git clone -b atae https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
 ```
 
-国内网络可加镜像前缀，例如 `git clone -b astrbot-plugin https://ghfast.top/https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`。
+国内网络可加镜像前缀，例如 `git clone -b atae https://ghfast.top/https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`。
 
 克隆后在 AstrBot WebUI「插件」页启用插件；若 `aiohttp` / `Pillow` 缺失，按插件页提示安装依赖（`plugins/astrbot_plugin_mugshot/requirements.txt`）。
 
@@ -156,7 +156,7 @@ git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plug
 | `random_backdrop_image` | `true` | 卡片使用随机背景图 |
 | `auto_update_check` | `true` | 插件加载后自动检查一次更新 |
 | `github_repo` | `huliaiya/Mugshot` | 插件所在仓库 |
-| `update_branch` | `astrbot-plugin` | 插件发布分支 |
+| `update_branch` | `atae` | 插件发布分支 |
 | `github_mirror` | 空 | GitHub 加速地址（完整克隆地址或前缀） |
 | `allow_git_update` | `false` | 是否允许「更新」指令直接 git 拉取（关闭时只检查并提示去 WebUI 更新） |
 
@@ -193,15 +193,15 @@ git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plug
 | --- | --- | --- |
 | `master` | 完整源码：Android App、Go 服务端、TRSS-Yunzai 插件、文档与构建脚本 | 日常开发与提交目标，Issue/PR 请提交到这里 |
 | `main` | CI 从 `master` 的 `plugins/mugshot` 自动生成的孤儿快照，根目录即插件本体 | 供 Yunzai 直接 `git clone -b main` 安装，也是插件自更新的拉取源 |
-| `astrbot-plugin` | CI 从 `master` 的 `plugins/astrbot_plugin_mugshot` 自动生成的孤儿快照，根目录即插件本体 | 供 AstrBot 直接 `git clone -b astrbot-plugin` 安装，也是插件自更新的拉取源 |
+| `atae` | CI 从 `master` 的 `plugins/astrbot_plugin_mugshot` 自动生成的孤儿快照，根目录即插件本体 | 供 AstrBot 直接 `git clone -b atae` 安装，也是插件自更新的拉取源 |
 
-`main` 与 `astrbot-plugin` 都是只读快照分支，每次推送到 `master` 时由 GitHub Actions 强制覆盖，直接修改会在下次同步时丢失。
+`main` 与 `atae` 都是只读快照分支，每次推送到 `master` 时由 GitHub Actions 强制覆盖，直接修改会在下次同步时丢失。
 
 ## 快速开始
 
 1. 部署 `mugshot-server`（Ubuntu / Debian 13 / Windows 10+ / Docker，ARM64、x86_64 与 NAS 常见 armv7 均支持）：`.deb` 直接 `sudo apt install ./xxx.deb`（Debian 13 选文件名带 `_debian13` 的包），装完即自动运行；有桌面时应用菜单点"Mugshot 服务端"打开图形管理面板，纯 SSH/无桌面用 `sudo mugshot-ctl status|devices|show|token|config|set|logs|restart`；Windows 解压 zip 后双击 `start-server.bat`；Docker/NAS 用多架构镜像 `ghcr.io/huliaiya/mugshot:dev`（amd64/arm64/armv7）或 `server/docker-compose.yml` 一键起；管理只走「Mugshot 管理」App 与桌面 GUI，浏览器管理面板默认停用（需要时在 `config.json` 写 `"webui_enabled": true` 开启 `/ui/`），详见 `docs/DEPLOY.md`
 2. 安装插件到 TRSS-Yunzai 的 `plugins/` 目录：`git clone -b main https://github.com/huliaiya/Mugshot.git mugshot`（`main` 分支根目录即插件本体，完整源码在 `master`），配置 `config/mugshot.yaml`（服务端地址与 Token，与 App 共用同一个）
-3. （可选）安装 AstrBot 插件：`cd <AstrBot 目录>/data/plugins && git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`，在 WebUI「插件」页启用并填写服务端地址与 Token，详见下文「AstrBot 插件」
+3. （可选）安装 AstrBot 插件：`cd <AstrBot 目录>/data/plugins && git clone -b atae https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot`，在 WebUI「插件」页启用并填写服务端地址与 Token，详见下文「AstrBot 插件」
 4. 安装 Android APK（Release 下载，均已签名，两个包可同时安装）：
    - **上报端** `Mugshot-<版本>-release.apk`（包名 `com.Mugshot.huli`）：装在要上报的手机上，同意隐私政策，授予使用情况访问权限，填写服务端地址与 Token，开启上报
    - **管理端** `Mugshot-Manager-<版本>-release.apk`（包名 `com.Mugshot.manager`）：装在任意手机上，填服务端地址与 Token 即可远程查看设备、查看运行日志、修改配置（原生界面，毛玻璃风格）
@@ -215,7 +215,7 @@ git clone -b astrbot-plugin https://github.com/huliaiya/Mugshot.git astrbot_plug
 | Android APK（上报端 + 管理端） | GitHub Actions `build-android.yml`，或本地 `cd android && ./gradlew assembleRelease` |
 | mugshot-server Linux | GitHub Actions `build-linux`（ARM64 与 x86_64 矩阵构建），每种架构产出 `.deb`（`apt install` 即装）、`.tar.gz`、裸二进制与 GUI；本地 `cd server && CGO_ENABLED=0 go build` |
 | 插件 | 纯源码，无构建步骤；Release 附带 `mugshot-plugin_<版本>.tar.gz`，插件内容同时自动同步到 `main` 分支（可直接 `git clone -b main` 安装） |
-| AstrBot 插件 | 纯源码，无构建步骤；插件内容自动同步到 `astrbot-plugin` 分支（可直接 `git clone -b astrbot-plugin` 安装） |
+| AstrBot 插件 | 纯源码，无构建步骤；插件内容自动同步到 `atae` 分支（可直接 `git clone -b atae` 安装） |
 
 三端均内置更新检查（启动时与每日一次，GitHub Releases，主源失败自动尝试备用源）与手动更新入口。
 
