@@ -702,7 +702,7 @@ func (h *Hub) HeartbeatLoop() {
 			h.mu.Lock()
 			stale := 0
 			for id, p := range h.pending {
-				if time.Since(p.created) > 2*time.Minute {
+				if time.Since(p.created) > 4*time.Minute {
 					delete(h.pending, id)
 					stale++
 				}
