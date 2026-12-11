@@ -96,8 +96,9 @@ class ReportService : Service(), WsClient.Listener {
     private var wsClient: WsClient? = null
 
     /** 服务端测量命令的 request_id：结果落地后带着它上报，服务端据此把结果返回给调用方 */
-    @Volatile
+    private val measureHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingMeasureRequestId: String? = null
+    private var pendingMeasureLabel: String? = null
 
     /** 手表测量完成回调：服务存活时立刻补一次上报，界面是否在前台都不影响 */
     private val measuredListener: (String) -> Unit = { label ->

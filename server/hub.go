@@ -37,6 +37,7 @@ type deviceMsg struct {
 	AppVersion string         `json:"app_version,omitempty"`
 	RequestID  string         `json:"request_id,omitempty"`
 	Reason     string         `json:"reason,omitempty"`
+	Error      string         `json:"error,omitempty"`
 	Measure    string         `json:"measure,omitempty"`
 	Timestamp  int64          `json:"timestamp,omitempty"`
 	Payload    *ReportPayload `json:"payload,omitempty"`
@@ -120,6 +121,7 @@ type pendingRequest struct {
 	deviceID string
 	reason   string
 	ch       chan *Report
+	errCh    chan error
 	created  time.Time
 }
 
@@ -250,6 +252,23 @@ func (h *Hub) handleDeviceMessage(conn *DeviceConn, msg *deviceMsg) {
 		h.store.TouchHeartbeat(conn.DeviceID)
 	case "report":
 		h.handleReport(conn, msg)
+	case "measure_error":
+		if msg.DeviceID != "" && msg.DeviceID != conn.DeviceID {
+			return
+		}
+		h.mu.RLock()
+		p := h.pending[msg.RequestID]
+		h.mu.RUnlock()
+		if p != nil && p.deviceID == conn.DeviceID && strings.HasPrefix(p.reason, "measure") {
+			errMsg := strings.TrimSpace(msg.Error)
+			if errMsg == "" {
+				errMsg = "设备测量失败"
+			}
+			select {
+			case p.errCh <- errors.New(errMsg):
+			default:
+			}
+		}
 	default:
 		log.Printf("[ws] 设备 %s 发送未知消息类型 %q，忽略", maskID(conn.DeviceID), msg.Type)
 	}
@@ -544,7 +563,7 @@ func (h *Hub) RequestMeasure(deviceID, kind string, timeout time.Duration) (*Rep
 	h.measuring[deviceID] = true
 
 	requestID := newRequestID()
-	p := &pendingRequest{deviceID: deviceID, reason: "measure " + kind, ch: make(chan *Report, 1), created: time.Now()}
+	p := &pendingRequest{deviceID: deviceID, reason: "measure " + kind, ch: make(chan *Report, 1), errCh: make(chan error, 1), created: time.Now()}
 	h.pending[requestID] = p
 	sent := conn.trySend(mustJSON(&deviceMsg{
 		Type:      "request_measure",
@@ -576,6 +595,8 @@ func (h *Hub) RequestMeasure(deviceID, kind string, timeout time.Duration) (*Rep
 	select {
 	case rep := <-p.ch:
 		return rep, nil
+	case err := <-p.errCh:
+		return nil, err
 	case <-timer.C:
 		log.Printf("[measure] 等待设备 %s 测量结果超时（%s）", deviceID, timeout)
 		return nil, fmt.Errorf("设备在 %s 内未完成测量并上报（手表未连接或测量失败）", timeout)

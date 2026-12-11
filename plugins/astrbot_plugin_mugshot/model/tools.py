@@ -174,6 +174,9 @@ async def _measure(device: str, kind: str, label: str, value_key: str) -> str:
     except Exception as err:
         return f"让设备 {device} 测量{label}失败：{err}"
 
+    if not resp.get("ok") or resp.get("data_source") != "live":
+        reason = resp.get("error") or resp.get("note") or "未收到本次测量结果"
+        return f"让设备 {device} 测量{label}失败：{reason}。没有取得本次新读数。"
     v = status_view(resp)
     lines = [f"设备：{v['device_name']}（{v['device_model']}，{v['device_id_short']}）"]
     if not v.get("watch_on"):

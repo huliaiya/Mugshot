@@ -1011,9 +1011,9 @@ object WatchManager {
     private var sleepReconnectCooldown = 5 * 60_000L
     private var pendingMeasureDeadline = 0L
 
-    private fun measure(sub: Int) {
-        if (snap.state != STATE_CONNECTED) return
-        writeFrame(HryFineProtocol.GROUP_GENERAL, sub, byteArrayOf(0x01))
+    private fun measure(sub: Int): Boolean {
+        if (snap.state != STATE_CONNECTED || pendingMeasureLabel != null ||
+            System.currentTimeMillis() < syncBusyUntil) return false
         val label = when (sub) {
             HryFineProtocol.SUB_MEASURE_HEART -> "心率"
             HryFineProtocol.SUB_MEASURE_BP -> "血压"
@@ -1022,7 +1022,13 @@ object WatchManager {
         }
         pendingMeasureLabel = label
         pendingMeasureDeadline = System.currentTimeMillis() + MEASURE_TIMEOUT_MS
+        val deadline = pendingMeasureDeadline
+        main.postDelayed({
+            if (pendingMeasureDeadline == deadline) pendingMeasureLabel = null
+        }, MEASURE_TIMEOUT_MS)
+        writeFrame(HryFineProtocol.GROUP_GENERAL, sub, byteArrayOf(0x01))
         LogStore.log("watch", "请求测量 sub=%02X（%s），完成后将即时上报".format(sub, label))
+        return true
     }
 
     /** 测量结果落地后通知服务端补一次上报；超时未回则放弃，避免状态残留 */
@@ -1060,7 +1066,7 @@ object WatchManager {
      * 表现为「有时候能同步到、有时候什么也没有」。
      */
     private fun syncHealth(forceReport: Boolean = true) {
-        if (snap.state != STATE_CONNECTED) return
+        if (snap.state != STATE_CONNECTED || pendingMeasureLabel != null) return
         resetIfNewDay()
         // 每轮同步前清空活动类字段（步数/距离/消耗），保留心率血压等最近测量值。
         // 背景：整天总计（0x0C）并非每次都会回包，若不清空，上一轮的旧步数会一直
@@ -1286,6 +1292,11 @@ object WatchManager {
                         )
                     }
                     applyHealth()
+                    // 只依据本帧实际包含的有效值完成测量，相同读数也属于新结果。
+                    val measured = HryFineProtocol.decodeHealth(frame.sub, frame.payload)
+                    if (measured.heartRate != null) notifyMeasuredIfPending("心率")
+                    if (measured.bpSys != null && measured.bpDia != null) notifyMeasuredIfPending("血压")
+                    if (measured.spo2 != null) notifyMeasuredIfPending("血氧")
                 }
             }
             HryFineProtocol.GROUP_DEVICE_INFO -> if (!frame.isAck) {
@@ -1342,7 +1353,6 @@ object WatchManager {
     }
 
     private fun applyHealth() {
-        val prev = snap
         snap = snap.copy(
             steps = health.steps ?: health.hourlySteps ?: snap.steps,
             distanceM = health.distanceM ?: snap.distanceM,
@@ -1357,10 +1367,6 @@ object WatchManager {
                 ?: snap.sleepMin,
         )
         publish()
-        // 主动测量：值一旦落到卡片上就立刻上报，用户无需等待下一轮定时上报
-        if (snap.heartRate != prev.heartRate) notifyMeasuredIfPending("心率")
-        if (snap.bpSys != prev.bpSys || snap.bpDia != prev.bpDia) notifyMeasuredIfPending("血压")
-        if (snap.spo2 != prev.spo2) notifyMeasuredIfPending("血氧")
     }
 
     /** 连接期间每分钟刷新一次步数/距离/消耗，避免只有首次连接时同步过一次 */

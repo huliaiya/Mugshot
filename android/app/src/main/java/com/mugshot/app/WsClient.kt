@@ -283,6 +283,14 @@ class WsClient(
      * 未连接时不排队，避免断开期间堆积；下次定时上报仍会带上最新数据。
      * 带 requestId 时用于响应服务端的测量命令。
      */
+    fun reportMeasureError(requestId: String, error: String) {
+        ws?.send(JSONObject().apply {
+            put("type", "measure_error")
+            put("request_id", requestId)
+            put("error", error)
+        }.toString())
+    }
+
     fun reportNow(reason: String, requestId: String? = null) {
         val socket = ws
         if (closed || socket == null || state != STATE_ONLINE) {

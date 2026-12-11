@@ -796,6 +796,8 @@ func (a *API) handleMeasure(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !view.Online {
+		resp["ok"] = false
+		resp["error"] = "设备离线，未下发测量命令"
 		resp["data_source"] = "cache"
 		resp["report"] = view.LastReport
 		resp["note"] = "设备离线，未下发测量命令"
@@ -806,6 +808,8 @@ func (a *API) handleMeasure(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rep, err := a.hub.RequestMeasure(view.DeviceID, kind, timeout)
 	if err != nil {
+		resp["ok"] = false
+		resp["error"] = err.Error()
 		resp["data_source"] = "cache"
 		resp["note"] = err.Error()
 		resp["report"] = view.LastReport
