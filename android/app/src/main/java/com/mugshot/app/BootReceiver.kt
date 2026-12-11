@@ -14,6 +14,8 @@ class BootReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                // 开机/更新后用 Root 兜底补齐使用情况访问等权限（缺才补，幂等）
+                Thread { RootHelper.ensurePermissions(context.applicationContext) }.start()
                 if (Prefs.consent && Prefs.isConfigured()) {
                     ReportService.start(context)
                 }

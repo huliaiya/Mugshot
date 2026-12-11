@@ -47,6 +47,19 @@
     <string name="shizuku_toast_start">请先打开 Shizuku 应用并启动服务</string>
     <string name="shizuku_toast_applying">正在应用后台保活优化…</string>
 
+    <!-- Root（可选）：Root 身份授权使用情况访问 + 后台保活 -->
+    <string name="home_section_root">Root（可选）</string>
+    <string name="root_hint">Root 身份自动授予使用情况访问、加入电池/Doze 白名单并把待机桶设为 active，不依赖 LSPosed 或 Shizuku</string>
+    <string name="root_granted">Root 已授权，可应用后台保活与权限授权</string>
+    <string name="root_not_granted">Root 未授权或不可用</string>
+    <string name="root_denied">Root 授权被拒绝</string>
+    <string name="btn_root_apply">自动授权并后台保活</string>
+    <string name="root_toast_applying">正在应用 Root 优化…</string>
+
+    <!-- 应用获取渠道（Root / Shizuku / 无障碍 / 事件流 / 使用统计 诊断） -->
+    <string name="home_section_sources">应用获取渠道</string>
+    <string name="sources_hint">统计接口查不到数据时，可在 设置→无障碍 启用「Mugshot 应用使用辅助」兜底识别前台应用</string>
+
     <!-- 设置 -->
     <string name="label_server_url">服务器地址（mugshot-server）</string>
     <string name="hint_server_url">http://192.168.1.10:8080</string>

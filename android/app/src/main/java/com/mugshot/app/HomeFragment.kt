@@ -47,6 +47,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
     private lateinit var shizukuStatus: TextView
     private lateinit var shizukuBtn: Button
     private lateinit var lspStatus: TextView
+    private lateinit var rootStatus: TextView
+    private lateinit var rootBtn: Button
+    private lateinit var sourceStatus: TextView
     private lateinit var watchSwitch: Switch
     private lateinit var watchTitle: TextView
     private lateinit var watchStatus: TextView
@@ -99,6 +102,10 @@ class HomeFragment : Fragment(), WsClient.Listener {
         shizukuBtn = view.findViewById(R.id.btn_shizuku)
         shizukuBtn.setOnClickListener { onShizukuClicked() }
         lspStatus = view.findViewById(R.id.lsp_status)
+        rootStatus = view.findViewById(R.id.root_status)
+        rootBtn = view.findViewById(R.id.btn_root_apply)
+        sourceStatus = view.findViewById(R.id.source_status)
+        rootBtn.setOnClickListener { onRootClicked() }
 
         watchSwitch = view.findViewById(R.id.watch_switch)
         watchTitle = view.findViewById(R.id.watch_title)
@@ -142,9 +149,13 @@ class HomeFragment : Fragment(), WsClient.Listener {
                         runCatching { StatusCollector.collect(appCtx) }.getOrNull()
                     }
                     if (s != null && view != null) renderDeviceInfo(appCtx, s)
-                    // LSPosed 模块状态每 15 秒复查一次：重启后框架可能比 App 晚加载，
+                    // LSPosed / Root / 渠道诊断每 15 秒复查一次：重启后框架可能比 App 晚加载，
                     // 只在 onResume 读一次会一直停在"未挂载"
-                    if (tick++ % 3 == 0) refreshLsp()
+                    if (tick++ % 3 == 0) {
+                        refreshLsp()
+                        refreshRoot()
+                        refreshSources()
+                    }
                     delay(5000)
                 }
             }
@@ -158,6 +169,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
         refreshPermPanel()
         refreshShizuku()
         refreshLsp()
+        refreshRoot()
+        refreshSources()
         refreshProbeState()
         // 回到前台时补一次回连：进程重启后若当时缺权限/蓝牙没开/手表没广播，
         // 这里会用最新状态再试一次，不必等用户手动进连接页重连
@@ -323,14 +336,45 @@ class HomeFragment : Fragment(), WsClient.Listener {
         }
     }
 
-    /** 刷新 LSPosed 模块状态：已挂载 / 已生效 / 未挂载，以及框架与 API 版本。 */
+    /** 刷新 LSPosed 模块状态：只展示模块/Hook 自身状态，渠道诊断移到"应用获取渠道"区块。 */
     private fun refreshLsp() {
         if (view == null) return
         val ctx = requireContext().applicationContext
-        lspStatus.text = LspStatus.describe(LspStatus.read(ctx)) +
-            "\n应用获取渠道：\n" + StatusCollector.describeDiagnostics(ctx) +
-            if (UsageAccessibilityService.isEnabled(ctx)) ""
-            else "\n统计接口查不到数据时，可在 设置→无障碍 启用「Mugshot 应用使用辅助」兜底识别前台应用"
+        lspStatus.text = LspStatus.describe(LspStatus.read(ctx))
+    }
+
+    /** 刷新 Root 状态：授权状态 + Root 渠道可读性；按钮按是否授权启用。 */
+    private fun refreshRoot() {
+        if (view == null) return
+        val ctx = requireContext().applicationContext
+        val state = RootHelper.state(ctx)
+        rootStatus.text = when {
+            state.granted -> getString(R.string.root_granted)
+            RootHelper.detect(ctx) == RootHelper.Status.DENIED -> getString(R.string.root_denied)
+            else -> getString(R.string.root_not_granted)
+        }
+        rootBtn.isEnabled = state.granted
+    }
+
+    private fun onRootClicked() {
+        val ctx = requireContext()
+        Toast.makeText(ctx, R.string.root_toast_applying, Toast.LENGTH_SHORT).show()
+        Thread {
+            val msg = RootHelper.applyBackgroundOptimizations(ctx.applicationContext)
+            activity?.runOnUiThread {
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                StatusCollector.invalidateCaches()
+                refreshRoot()
+                refreshSources()
+            }
+        }.start()
+    }
+
+    /** 刷新"应用获取渠道"诊断：各识别渠道权限位与实际可用性。 */
+    private fun refreshSources() {
+        if (view == null) return
+        val ctx = requireContext().applicationContext
+        sourceStatus.text = StatusCollector.describeDiagnostics(ctx)
     }
 
     private fun onShizukuClicked() {

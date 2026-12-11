@@ -178,6 +178,43 @@ object RootHelper {
         }
     }
 
+    /**
+     * 一键后台保活 + 权限授权（Root 身份，幂等可重复执行）：
+     *  - 使用情况访问：appops GET_USAGE_STATS allow
+     *  - 后台运行：RUN_IN_BACKGROUND / RUN_ANY_IN_BACKGROUND allow
+     *  - 电池/Doze 白名单、待机桶设为 active
+     * 返回结果说明；Root 未授权返回提示。
+     */
+    fun applyBackgroundOptimizations(ctx: Context): String {
+        if (!isGranted(ctx)) return "Root 未授权或不可用"
+        val pkg = ctx.packageName
+        val cmds = listOf(
+            "appops set $pkg GET_USAGE_STATS allow",
+            "appops set $pkg RUN_IN_BACKGROUND allow",
+            "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+            "dumpsys deviceidle whitelist +$pkg",
+            "cmd deviceidle whitelist +$pkg",
+            "am set-standby-bucket $pkg active",
+        )
+        val failed = mutableListOf<String>()
+        for (c in cmds) {
+            val (code, out) = exec(c, EXEC_TIMEOUT_MS)
+            if (code != 0) failed += "$c => ${out.take(80)}"
+        }
+        return if (failed.isEmpty()) {
+            "Root 后台保活优化已应用（${cmds.size} 项）"
+        } else {
+            "部分失败（${failed.size}/${cmds.size}）：" + failed.joinToString("；")
+        }
+    }
+
+    /** 启动 / 开机后兜底：缺使用情况访问时用 Root 补齐；已具备则不重复执行。 */
+    fun ensurePermissions(ctx: Context): String {
+        if (!isGranted(ctx)) return "Root 未授权"
+        if (StatusCollector.hasUsageAccess(ctx)) return "使用情况访问已具备"
+        return applyBackgroundOptimizations(ctx)
+    }
+
     /** 诊断快照 */
     fun state(ctx: Context): RootState {
         val granted = isGranted(ctx)
