@@ -121,38 +121,29 @@ def temp_text(payload):
 
 
 def background_apps(payload):
-    """后台应用名称列表（最近用过、当前不在前台），最多 5 个。"""
-    raw = (payload or {}).get("background_apps")
-    if not isinstance(raw, list):
-        return []
-    names = []
-    for item in raw[:5]:
-        if isinstance(item, dict):
-            name = item.get("app") or item.get("package") or ""
-        else:
-            name = ""
-        if name:
-            names.append(name)
-    return names
-
-
-def visible_apps(payload):
-    """小窗/悬浮窗应用：可见窗口里除焦点前台外的其余项，最多 5 个。"""
+    """后台应用（含小窗/悬浮窗）：后台列表 + 可见非焦点窗口，按包名去重，最多 5 个。"""
     p = payload or {}
-    raw = p.get("foreground_apps")
-    if not isinstance(raw, list) or not raw:
-        return []
-    first = raw[0] if isinstance(raw[0], dict) else {}
-    focus = p.get("foreground_package") or (first.get("package") or first.get("app") or "")
-    names = []
-    for item in raw[:5]:
-        if not isinstance(item, dict):
-            continue
-        name = item.get("app") or item.get("package") or ""
-        pkg = item.get("package") or ""
-        if name and pkg != focus and name != focus:
-            names.append(name)
-    return names
+    merged = {}  # pkg -> name
+    raw_bg = p.get("background_apps")
+    if isinstance(raw_bg, list):
+        for item in raw_bg[:5]:
+            if isinstance(item, dict):
+                name = item.get("app") or item.get("package") or ""
+                pkg = item.get("package") or name
+                if name:
+                    merged[pkg] = name
+    raw_fg = p.get("foreground_apps")
+    if isinstance(raw_fg, list):
+        first = raw_fg[0] if isinstance(raw_fg[0], dict) else {}
+        focus = p.get("foreground_package") or (first.get("package") or first.get("app") or "")
+        for item in raw_fg[:5]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("app") or item.get("package") or ""
+            pkg = item.get("package") or name
+            if name and pkg != focus and name != focus and pkg not in merged:
+                merged[pkg] = name
+    return list(merged.values())[:5]
 
 
 def battery_level(payload):
@@ -356,7 +347,6 @@ def basic_view(p):
         "charging": battery_status_text(payload),
         "temp_text": temp_text(payload),
         "background_text": "、".join(background_apps(payload)),
-        "visible_text": "、".join(visible_apps(payload)),
         "foreground_pkg": payload.get("foreground_package") or "",
         "activity_text": payload.get("foreground_activity") or "-",
         "usage_detail_text": _usage_detail_text(payload),
@@ -448,7 +438,6 @@ def all_status_view(d):
     view["battery_width"] = 100 if level is None else min(100, max(4, level))
     view["tempText"] = temp_text(p)
     view["backgroundText"] = "、".join(background_apps(p))
-    view["visibleText"] = "、".join(visible_apps(p))
     view["screenText"] = "无数据" if p.get("screen_on") is None else screen_text(p.get("screen_on"))
     view["networkText"] = network_text(p) if p.get("network_type") else "无数据"
     view["chargingText"] = battery_status_text(p) if (p.get("charging") or p.get("battery_status")) else "无数据"

@@ -73,26 +73,26 @@ export function tempText(payload) {
   return t === null ? "-" : `${t.toFixed(1)}°C`
 }
 
-/** 后台应用名称串（最近用过、当前不在前台），最多 5 个 */
+/** 后台应用（含小窗/悬浮窗）：后台列表 + 可见非焦点窗口，按包名去重，最多 5 个 */
 export function backgroundApps(payload) {
-  const list = Array.isArray(payload?.background_apps) ? payload.background_apps : []
-  return list
-    .slice(0, 5)
-    .map(a => a?.app || a?.package || "")
-    .filter(Boolean)
-}
-
-/** 小窗/悬浮窗应用：可见窗口里除焦点前台外的其余项，最多 5 个 */
-export function visibleApps(payload) {
   const p = payload || {}
-  const list = Array.isArray(p.foreground_apps) ? p.foreground_apps : []
-  if (!list.length) return []
-  const focus = p.foreground_package || (list[0] && (list[0].package || list[0].app)) || ""
-  return list
-    .map(a => ({ name: a?.app || a?.package || "", pkg: a?.package || "" }))
-    .filter(a => a.name && a.pkg !== focus && a.name !== focus)
-    .slice(0, 5)
-    .map(a => a.name)
+  const merged = new Map() // pkg -> name
+  const bg = Array.isArray(p.background_apps) ? p.background_apps : []
+  for (const a of bg.slice(0, 5)) {
+    const name = a?.app || a?.package || ""
+    const pkg = a?.package || name
+    if (name) merged.set(pkg, name)
+  }
+  const fg = Array.isArray(p.foreground_apps) ? p.foreground_apps : []
+  if (fg.length) {
+    const focus = p.foreground_package || (fg[0] && (fg[0].package || fg[0].app)) || ""
+    for (const a of fg.slice(0, 5)) {
+      const name = a?.app || a?.package || ""
+      const pkg = a?.package || name
+      if (name && pkg !== focus && name !== focus && !merged.has(pkg)) merged.set(pkg, name)
+    }
+  }
+  return [...merged.values()].slice(0, 5)
 }
 
 export function batteryLevel(payload) {
@@ -250,7 +250,6 @@ export function basicView(p) {
     charging: batteryStatusText(payload),
     temp_text: tempText(payload),
     background_text: backgroundApps(payload).join("、"),
-    visible_text: visibleApps(payload).join("、"),
     foreground_pkg: payload.foreground_package || "",
     activity_text: payload.foreground_activity || "-",
     usage_detail_text: usageDetailText(payload),
@@ -330,7 +329,6 @@ export function allStatusView(d) {
     battery_width: level === null ? 100 : Math.min(100, Math.max(4, level)),
     tempText: tempText(p),
     backgroundText: backgroundApps(p).join("、"),
-    visibleText: visibleApps(p).join("、"),
     screenText: p.screen_on === undefined ? "无数据" : screenText(p.screen_on),
     networkText: p.network_type ? networkText(p) : "无数据",
     chargingText: p.charging || p.battery_status ? batteryStatusText(p) : "无数据",

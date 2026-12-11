@@ -123,7 +123,6 @@
     <string name="label_network">网络</string>
     <string name="label_screen">屏幕</string>
     <string name="label_foreground">当前应用</string>
-    <string name="label_visible">小窗应用</string>
     <string name="label_background">后台应用</string>
     <string name="label_device_model">设备型号</string>
     <string name="label_android_ver">系统版本</string>

@@ -536,7 +536,6 @@ export class Mugshot extends plugin {
           `设备：${data.device_name}（${data.online ? "在线" : "离线"}）`,
           `正在使用：${data.foreground_app}`,
           `后台应用：${data.background_text || "无"}`,
-          `小窗应用：${data.visible_text || "无"}`,
           `屏幕：${data.screen} | 电量：${data.battery_text} | ${data.charging} | ${data.network}`,
           `数据来源：${data.source_text}（${data.report_time || "从未上报"}）`,
           data.note,

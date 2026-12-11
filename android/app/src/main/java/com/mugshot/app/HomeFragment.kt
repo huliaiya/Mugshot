@@ -241,9 +241,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         setRow(R.id.row_network, R.string.label_network, networkText(s.networkType, s.networkDetail))
         setRow(R.id.row_screen, R.string.label_screen, getString(if (s.screenOn) R.string.value_screen_on else R.string.value_screen_off))
         setRow(R.id.row_foreground, R.string.label_foreground, foregroundText(ctx, s))
-        val visible = s.foregroundApps.filter { it.second != s.foregroundPackage }
-        setRow(R.id.row_visible, R.string.label_visible, appsText(visible))
-        setRow(R.id.row_background, R.string.label_background, appsText(s.backgroundApps))
+        setRow(R.id.row_background, R.string.label_background, backgroundText(s))
         setRow(R.id.row_device_model, R.string.label_device_model, s.deviceModel.ifBlank { getString(R.string.value_unknown) })
         setRow(R.id.row_android_ver, R.string.label_android_ver, "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
         setRow(R.id.row_device_name, R.string.label_device_name, Prefs.deviceName)
@@ -268,7 +266,17 @@ class HomeFragment : Fragment(), WsClient.Listener {
         }
     }
 
-    /** 小窗 / 后台应用列表：最多展示 3 个，其余省略；拿不到显示 — */
+    /** 后台应用（含小窗/悬浮窗）：按包名去重，最多展示 3 个，其余省略；拿不到显示 — */
+    private fun backgroundText(s: StatusCollector.Snapshot): String {
+        val merged = LinkedHashMap<String, String>()
+        for ((label, pkg) in s.backgroundApps) merged[pkg] = label
+        for ((label, pkg) in s.foregroundApps) {
+            if (pkg != s.foregroundPackage && !merged.containsKey(pkg)) merged[pkg] = label
+        }
+        return appsText(merged.map { it.value to it.key })
+    }
+
+    /** 应用列表：最多展示 3 个，其余省略；拿不到显示 — */
     private fun appsText(apps: List<Pair<String, String>>): String {
         if (apps.isEmpty()) return DASH
         return apps.take(3).joinToString("、") { it.first.ifBlank { it.second } }
