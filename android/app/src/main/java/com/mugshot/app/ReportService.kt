@@ -102,8 +102,11 @@ class ReportService : Service(), WsClient.Listener {
 
     /** 手表测量完成回调：服务存活时立刻补一次上报，界面是否在前台都不影响 */
     private val measuredListener: (String) -> Unit = { label ->
-        val rid = pendingMeasureRequestId
-        pendingMeasureRequestId = null
+        val rid = if (pendingMeasureLabel == label) pendingMeasureRequestId else null
+        if (rid != null) {
+            pendingMeasureRequestId = null
+            pendingMeasureLabel = null
+        }
         wsClient?.reportNow("手表${label}测量完成", rid)
     }
 
@@ -170,35 +173,54 @@ class ReportService : Service(), WsClient.Listener {
 
     /** 服务端下发测量命令：触发手表测量，结果落地后带原 request_id 上报 */
     private fun handleMeasureRequest(kind: String, requestId: String) {
-        val label = when (kind) {
-            "heart_rate" -> "心率"
-            "blood_pressure" -> "血压"
-            "spo2" -> "血氧"
-            else -> ""
+        measureHandler.post {
+            if (requestId.isEmpty()) return@post
+            val label = when (kind) {
+                "heart_rate" -> "心率"
+                "blood_pressure" -> "血压"
+                "spo2" -> "血氧"
+                else -> {
+                    wsClient?.reportMeasureError(requestId, "未知测量项：$kind")
+                    return@post
+                }
+            }
+            if (!WatchManager.snapshot().connected) {
+                wsClient?.reportMeasureError(requestId, "手表未连接，无法测量$label")
+                return@post
+            }
+            if (pendingMeasureRequestId != null) {
+                wsClient?.reportMeasureError(requestId, "已有测量进行中，请稍后重试")
+                return@post
+            }
+            val started = when (kind) {
+                "heart_rate" -> WatchManager.measureHeartRate()
+                "blood_pressure" -> WatchManager.measureBloodPressure()
+                else -> WatchManager.measureSpo2()
+            }
+            if (!started) {
+                wsClient?.reportMeasureError(requestId, "手表正在测量或同步，请稍后重试")
+                return@post
+            }
+            pendingMeasureRequestId = requestId
+            pendingMeasureLabel = label
+            measureHandler.postDelayed({
+                if (pendingMeasureRequestId == requestId) {
+                    pendingMeasureRequestId = null
+                    pendingMeasureLabel = null
+                    wsClient?.reportMeasureError(requestId, "手表测量$label 超时，未收到有效结果")
+                }
+            }, 120_000L)
+            LogStore.log("service", "已按服务端请求触发手表测量：$label")
         }
-        if (label.isEmpty()) {
-            LogStore.log("service", "未知测量项 $kind，忽略")
-            return
-        }
-        val rid = requestId.ifEmpty { null }
-        if (!WatchManager.snapshot().connected) {
-            LogStore.log("service", "收到测量${label}请求，但手表未连接：直接上报当前数据")
-            wsClient?.reportNow("测量${label}请求（手表未连接）", rid)
-            return
-        }
-        pendingMeasureRequestId = rid
-        when (kind) {
-            "heart_rate" -> WatchManager.measureHeartRate()
-            "blood_pressure" -> WatchManager.measureBloodPressure()
-            "spo2" -> WatchManager.measureSpo2()
-        }
-        LogStore.log("service", "已按服务端请求触发手表测量：$label")
     }
 
     override fun onDestroy() {
         LogStore.log("service", "上报服务停止（isRunning=${isRunning}）")
         WatchManager.removeMeasureListener(measuredListener)
         WatchManager.removeSyncListener(syncedListener)
+        measureHandler.removeCallbacksAndMessages(null)
+        pendingMeasureRequestId = null
+        pendingMeasureLabel = null
         // 只有在"用户撤销同意 / 配置被清空"这种真正该停的情况下才停自动同步；
         // 其余情况（改配置时 stop+start、系统回收服务）保持自动同步继续跑，
         // 否则设置页开关还开着、实际定时任务却已经停了，状态与界面不一致。

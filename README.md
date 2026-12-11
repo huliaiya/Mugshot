@@ -191,6 +191,11 @@ git clone -b atae https://github.com/huliaiya/Mugshot.git astrbot_plugin_mugshot
 | `mugshot_device_status` | 查询指定设备的实时状态（参数 `device`、`fresh`） |
 | `mugshot_usage_stats` | 各设备最近 24 小时的应用使用统计 |
 | `mugshot_server_health` | 服务端版本、运行时长与在线设备数 |
+| `mugshot_measure_heart_rate` | 让指定设备的手表测心率，测完自动上报（参数 `device`） |
+| `mugshot_measure_blood_pressure` | 让指定设备的手表测血压，测完自动上报（参数 `device`） |
+| `mugshot_measure_spo2` | 让指定设备的手表测血氧，测完自动上报（参数 `device`） |
+
+测量工具需要同步升级服务端与 Android App，设备在线且手表已连接；同一设备一次只能测一项。失败或超时明确返回失败，不把历史缓存当成本次测量结果。
 
 ## 分支说明
 
