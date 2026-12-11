@@ -595,28 +595,71 @@ object StatusCollector {
         return best
     }
 
+    /** 权限判定缓存：3 秒内复用，避免每次采集都做一次跨进程查询 */
+    private const val USAGE_ACCESS_CACHE_MS = 3_000L
+
+    @Volatile
+    private var usageAccessCache = false
+
+    @Volatile
+    private var usageAccessAt = 0L
+
+    /** AppOps 里 GET_USAGE_STATS 的当前模式；读不到时返回 MODE_ERRORED */
+    private fun usageOpMode(ctx: Context): Int {
+        return try {
+            val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+                ?: return android.app.AppOpsManager.MODE_ERRORED
+            val uid = android.os.Process.myUid()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    android.app.AppOpsManager.OPSTR_GET_USAGE_STATS, uid, ctx.packageName
+                )
+            }
+        } catch (_: Throwable) {
+            android.app.AppOpsManager.MODE_ERRORED
+        }
+    }
+
+    /**
+     * 实际查一次使用统计：查得到数据即视为已授权。
+     * 未授权时系统返回空集（部分 ROM 直接抛 SecurityException），不会误判成已授权。
+     */
+    private fun canQueryUsage(ctx: Context): Boolean {
+        return try {
+            val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+                ?: return false
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents(now - 24 * 60 * 60_000L, now)
+            if (events != null && events.hasNextEvent()) return true
+            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 24 * 60 * 60_000L, now)
+            !stats.isNullOrEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /**
      * 是否已授予“使用情况访问权限”。
-     * 用 AppOps 权限位直接判断（权威且确定）：开机后/统计服务刚被清理时
-     * 统计查询会返回空集，用查询结果反推会把已授权误判成未授权，
-     * 导致前台应用字段整体缺失（用户反馈"有时获取不到应用名称"的原因之一）。
+     *
+     * AppOps 权限位是权威判定（开机后/统计服务刚被清理时查询会返回空集，用查询结果
+     * 反推会把已授权误判成未授权）；但部分 ROM 在已授权时 AppOps 仍返回 MODE_DEFAULT
+     * （厂商自有授权通道、appop 落在默认值），只认 MODE_ALLOWED 会把已授权误判成
+     * 未授权，导致前台应用字段整体缺失。因此 AppOps 不是 MODE_ALLOWED 时回退到
+     * 「实际查一次」，两种判定都通过才算已授权。
      */
     fun hasUsageAccess(ctx: Context): Boolean {
-        val appOps = ctx.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
-            ?: return false
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(
-                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
-                android.os.Process.myUid(), ctx.packageName
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            appOps.checkOpNoThrow(
-                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
-                android.os.Process.myUid(), ctx.packageName
-            )
-        }
-        return mode == android.app.AppOpsManager.MODE_ALLOWED
+        val now = android.os.SystemClock.elapsedRealtime()
+        val since = now - usageAccessAt
+        if (since in 0 until USAGE_ACCESS_CACHE_MS) return usageAccessCache
+        val granted = usageOpMode(ctx) == android.app.AppOpsManager.MODE_ALLOWED || canQueryUsage(ctx)
+        usageAccessCache = granted
+        usageAccessAt = now
+        return granted
     }
 
     fun appVersion(ctx: Context): String = try {

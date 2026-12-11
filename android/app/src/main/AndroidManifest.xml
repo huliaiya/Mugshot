@@ -50,7 +50,7 @@
             android:value="勾选「系统」作用域后，自动授予 Mugshot 使用情况访问权限，可读取完整的使用统计" />
         <meta-data
             android:name="xposedminversion"
-            android:value="93" />
+            android:value="82" />
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />

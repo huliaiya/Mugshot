@@ -80,13 +80,16 @@ class MugshotHook : IXposedHookLoadPackage {
         }
         var hooked = 0
         // checkOperation 覆盖 hasUsageAccess 的查询；noteOperation 覆盖系统内部的 appop 校验；
-        // checkOperationRaw / checkOperationUnchecked 是部分 ROM 的内部实现，同样要放行
+        // checkOperationRaw / checkOperationUnchecked 是部分 ROM 的内部实现，同样要放行；
+        // start/finishOperation 覆盖系统内部「先检查再记录」的路径，同时多两条探针通道
         for (name in arrayOf(
             "checkOperation",
             "checkOperationRaw",
             "checkOperationUnchecked",
             "noteOperation",
             "noteProxyOperation",
+            "startOperation",
+            "finishOperation",
         )) {
             try {
                 XposedBridge.hookAllMethods(clazz, name, callback)
