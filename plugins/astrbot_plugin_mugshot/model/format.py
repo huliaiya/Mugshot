@@ -136,6 +136,25 @@ def background_apps(payload):
     return names
 
 
+def visible_apps(payload):
+    """小窗/悬浮窗应用：可见窗口里除焦点前台外的其余项，最多 5 个。"""
+    p = payload or {}
+    raw = p.get("foreground_apps")
+    if not isinstance(raw, list) or not raw:
+        return []
+    first = raw[0] if isinstance(raw[0], dict) else {}
+    focus = p.get("foreground_package") or (first.get("package") or first.get("app") or "")
+    names = []
+    for item in raw[:5]:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("app") or item.get("package") or ""
+        pkg = item.get("package") or ""
+        if name and pkg != focus and name != focus:
+            names.append(name)
+    return names
+
+
 def battery_level(payload):
     lvl = (payload or {}).get("battery_level")
     if isinstance(lvl, bool) or not isinstance(lvl, (int, float)):
@@ -337,6 +356,7 @@ def basic_view(p):
         "charging": battery_status_text(payload),
         "temp_text": temp_text(payload),
         "background_text": "、".join(background_apps(payload)),
+        "visible_text": "、".join(visible_apps(payload)),
         "foreground_pkg": payload.get("foreground_package") or "",
         "activity_text": payload.get("foreground_activity") or "-",
         "usage_detail_text": _usage_detail_text(payload),
@@ -428,6 +448,7 @@ def all_status_view(d):
     view["battery_width"] = 100 if level is None else min(100, max(4, level))
     view["tempText"] = temp_text(p)
     view["backgroundText"] = "、".join(background_apps(p))
+    view["visibleText"] = "、".join(visible_apps(p))
     view["screenText"] = "无数据" if p.get("screen_on") is None else screen_text(p.get("screen_on"))
     view["networkText"] = network_text(p) if p.get("network_type") else "无数据"
     view["chargingText"] = battery_status_text(p) if (p.get("charging") or p.get("battery_status")) else "无数据"

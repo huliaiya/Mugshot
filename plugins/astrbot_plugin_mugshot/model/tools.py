@@ -97,6 +97,7 @@ class MugshotDeviceStatusTool(FunctionTool[AstrAgentContext]):
             f"屏幕：{v['screen']}；电量：{v['battery_text']}（{v['charging']}）；温度：{v['temp_text']}",
             f"网络：{v['network']}",
             f"后台应用：{v['background_text'] or '无'}",
+            f"小窗应用：{v['visible_text'] or '无'}",
             f"24 小时：{v['usage_detail_text'] or '无数据'}",
             f"数据来源：{v['source_text']}（{v['report_time']}）",
         ]
