@@ -182,11 +182,11 @@ type DeviceView struct {
 // data/devices.json (tmp file + rename) when dirty.
 type Store struct {
 	mu       sync.RWMutex
+	flushMu  sync.Mutex // 串行化落盘，避免 FlushLoop 与 Close 同时写同一个临时文件
 	cfg      *Config
 	file     string
 	devices  map[string]*Device
 	dirty    bool
-	closed   bool
 	stopOnce sync.Once
 	stopCh   chan struct{}
 }
@@ -497,8 +497,12 @@ func (s *Store) FlushLoop() {
 }
 
 func (s *Store) flush() {
+	// 同一时刻只允许一个落盘流程，避免 FlushLoop 与 Close 并发写同一临时文件
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
-	if !s.dirty || s.closed {
+	if !s.dirty {
 		s.mu.Unlock()
 		return
 	}
@@ -507,15 +511,24 @@ func (s *Store) flush() {
 	s.mu.Unlock()
 	if err != nil {
 		log.Printf("[store] 序列化失败: %v", err)
+		s.mu.Lock()
+		s.dirty = true // 保留脏标记，下次还能重试，避免数据静默丢失
+		s.mu.Unlock()
 		return
 	}
 	tmp := s.file + ".tmp"
 	if err := os.WriteFile(tmp, data, 0600); err != nil {
 		log.Printf("[store] 写入失败: %v", err)
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 		return
 	}
 	if err := os.Rename(tmp, s.file); err != nil {
 		log.Printf("[store] 原子替换失败: %v", err)
+		s.mu.Lock()
+		s.dirty = true
+		s.mu.Unlock()
 	}
 }
 
@@ -557,8 +570,9 @@ func (s *Store) pruneExpired() {
 
 func (s *Store) Close() {
 	s.stopOnce.Do(func() { close(s.stopCh) })
+	// 先落盘再退出：此前顺序反了（先置 closed 再 flush），flush 会因为 closed=true 直接返回，
+	// 退出前最后一批数据写不进磁盘。
 	s.mu.Lock()
-	s.closed = true
 	s.dirty = true
 	s.mu.Unlock()
 	s.flush()

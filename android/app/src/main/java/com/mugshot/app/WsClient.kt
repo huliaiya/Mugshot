@@ -265,9 +265,15 @@ class WsClient(
                         "当前可用获取方式：${StatusCollector.describeUsageSources(context)}"
                 )
             }
-            val snapshot = StatusCollector.collect(context)
-            lastSnapshot = snapshot
-            sendReport(webSocket, requestId, snapshot)
+            try {
+                val snapshot = StatusCollector.collect(context)
+                lastSnapshot = snapshot
+                sendReport(webSocket, requestId, snapshot)
+            } catch (e: Throwable) {
+                // 采集异常不能让服务器一直等到超时：回一条错误，服务端立即降级返回缓存
+                LogStore.log("ws", "按需采集失败：" + (e.message ?: e.javaClass.simpleName))
+                reportMeasureError(requestId, "采集失败：" + (e.message ?: e.javaClass.simpleName))
+            }
         }
     }
 
@@ -372,16 +378,29 @@ class WsClient(
 
     private fun runReport(webSocket: WebSocket) {
         if (closed || webSocket !== ws) return
-        val s = StatusCollector.collect(context)
-        lastSnapshot = s
-        sendReport(webSocket, null, s)
-        // 若期间已断线/被显式停止，就不要再排下一轮
-        if (closed || webSocket !== ws) return
-        reportFuture = REPORTER.schedule(
-            { runReport(webSocket) },
-            nextReportDelay(s),
-            TimeUnit.MILLISECONDS,
-        )
+        // 采集链是「一次成功后 schedule 下一次」的链式任务：一旦 collect() 抛出异常
+        // （跨进程查询权限被收回、厂商 API 抛 SecurityException 等），异常会被
+        // ScheduledFuture 吞掉，链条就断了——定时上报静默停止，直到下次重连才恢复。
+        // 所以这里必须兜底，异常也要继续排下一轮。
+        try {
+            val s = StatusCollector.collect(context)
+            lastSnapshot = s
+            sendReport(webSocket, null, s)
+            if (closed || webSocket !== ws) return
+            reportFuture = REPORTER.schedule(
+                { runReport(webSocket) },
+                nextReportDelay(s),
+                TimeUnit.MILLISECONDS,
+            )
+        } catch (e: Throwable) {
+            LogStore.log("ws", "定时上报异常，将于 ${Prefs.reportIntervalSec}s 后重试：" + (e.message ?: e.javaClass.simpleName))
+            if (closed || webSocket !== ws) return
+            reportFuture = REPORTER.schedule(
+                { runReport(webSocket) },
+                Prefs.reportIntervalSec * 1000L,
+                TimeUnit.MILLISECONDS,
+            )
+        }
     }
 
     /**
