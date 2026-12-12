@@ -146,7 +146,10 @@ import (
 )
 
 // windowTitle 与 main.go 里创建的窗口标题一致，用于在 X 树里定位自己的窗口。
-const windowTitle = "Mugshot 服务端"
+// 必须保持 ASCII：GLFW 会把标题同时写进 WM_NAME（XA_STRING），中文 UTF-8 字节
+// 塞进 XA_STRING 被桌面环境按 Latin1 读取时会变成乱码（æåç…），因此窗口标题
+// 不使用中文；中文展示名只出现在应用内部文案、托盘与通知里。
+const windowTitle = "Mugshot Server"
 
 func windowControlsSupported() bool {
 	return C.mugshot_display_available() != 0

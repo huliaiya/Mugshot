@@ -39,10 +39,11 @@ class MugshotHook : IXposedHookLoadPackage {
         private const val SYSTEM_PACKAGE_ANDROID = "android"
         private const val SYSTEM_PACKAGE_SYSTEM = "system"
 
-        // 设置应用：小米 / MIUI / 澎湃为 com.xiaomi.misettings，AOSP 及其他 ROM 为
-        // com.android.settings。
+        // 设置应用：小米 / MIUI / 澎湃为 com.xiaomi.misettings，旧版 MIUI 为
+        // com.miui.misettings，AOSP 及其他 ROM 为 com.android.settings。
         private val SETTINGS_PACKAGES = setOf(
             "com.xiaomi.misettings",
+            "com.miui.misettings",
             "com.android.settings",
         )
 

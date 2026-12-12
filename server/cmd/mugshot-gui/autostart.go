@@ -54,7 +54,8 @@ func autostartEntry(exe string) string {
 	var b strings.Builder
 	b.WriteString("[Desktop Entry]\n")
 	b.WriteString("Type=Application\n")
-	b.WriteString("Name=Mugshot 服务端\n")
+	b.WriteString("Name=Mugshot Server\n")
+	b.WriteString("Name[zh_CN]=Mugshot 服务端\n")
 	b.WriteString("Comment=托盘常驻，随时查看服务状态\n")
 	b.WriteString("Exec=\"" + escaped + "\" --minimized\n")
 	b.WriteString("Terminal=false\n")

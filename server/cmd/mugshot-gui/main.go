@@ -405,8 +405,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, msg)
 		os.Exit(1)
 	}
-	// 元信息：Name 供托盘标题/关于页展示，ID 与安装包 desktop 文件基名一致。
-	app.SetMetadata(fyne.AppMetadata{ID: "mugshot-gui", Name: "Mugshot 服务端"})
+	// 元信息：ID 与安装包 desktop 文件基名一致；Name 保持 ASCII，避免中文经桌面
+	// 环境属性传递时被按 Latin1 误解码成乱码（界面内文案、托盘与通知仍用中文）。
+	app.SetMetadata(fyne.AppMetadata{ID: "mugshot-gui", Name: "Mugshot Server"})
 	// AppID 与安装包的 mugshot-gui.desktop 基名保持一致：系统通知/任务栏按
 	// AppID 匹配 desktop 文件，才能显示正确的应用名（而不是裸 AppID 字符串）。
 	a := app.NewWithID("mugshot-gui")
@@ -1208,10 +1209,18 @@ func (u *ui) build() fyne.CanvasObject {
 			u.win.Hide()
 		}
 	})
-	if !windowControlsSupported() {
-		winBtns.Hide()
-		u.winHint.SetText("当前会话不支持窗口最小化 / 最大化，请使用系统标题栏。")
-	}
+	// 窗口控制能力探测要连一次 X11（XOpenDisplay），在 XWayland 或缺显示的会话下
+	// 可能阻塞；放到后台 goroutine 完成、结果再回主线程更新，避免 build 阶段卡住
+	// 界面事件循环而触发"无响应"。
+	go func() {
+		if windowControlsSupported() {
+			return
+		}
+		fyne.Do(func() {
+			winBtns.Hide()
+			u.winHint.SetText("当前会话不支持窗口最小化 / 最大化，请使用系统标题栏。")
+		})
+	}()
 	winBar := container.NewHBox(u.winHint, layout.NewSpacer(), winBtns, u.trayBtn)
 
 	return container.NewBorder(winBar, nil, nil, nil, u.tabs)

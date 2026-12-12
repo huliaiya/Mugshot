@@ -1,9 +1,11 @@
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Mugshot 服务端
+Name=Mugshot Server
 Name[en]=Mugshot Server
+Name[zh_CN]=Mugshot 服务端
 Comment=查看设备、Token 与服务状态，管理 Mugshot 服务端
+Comment[zh_CN]=查看设备、Token 与服务状态，管理 Mugshot 服务端
 Exec=mugshot-gui-launcher
 Icon=mugshot
 Terminal=false

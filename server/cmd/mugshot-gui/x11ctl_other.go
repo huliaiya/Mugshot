@@ -4,7 +4,7 @@ package main
 
 import "errors"
 
-const windowTitle = "Mugshot 服务端"
+const windowTitle = "Mugshot Server"
 
 // 非 Linux 平台的窗口控制由系统标题栏提供，这里只保留接口占位。
 func windowControlsSupported() bool { return false }
