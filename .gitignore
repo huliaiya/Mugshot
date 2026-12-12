@@ -21,6 +21,10 @@ android/.idea/
 node_modules/
 *.log
 
+# Python
+__pycache__/
+*.pyc
+
 # Runtime data
 data/
 temp/

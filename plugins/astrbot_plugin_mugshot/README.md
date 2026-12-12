@@ -3,7 +3,7 @@
 远程查看 Android 设备当前使用状态的 AstrBot 插件：正在使用什么 App、屏幕是否亮着、电量、电池温度、充电状态、网络类型、后台应用（含小窗/悬浮窗），以及最近 24 小时各应用使用时长，可选展示 HryFine 蓝牙手表数据。
 
 - 指令回复渲染为图片卡片（走 AstrBot 文转图服务，渲染失败自动降级为纯文本）
-- 注册 7 个工具，供大模型在会话中直接调用
+- 注册 10 个工具，供大模型在会话中直接调用
 - 通过 [mugshot-server](https://github.com/huliaiya/Mugshot) 获取数据；本插件不含服务端与 Android 端
 
 要求 AstrBot `>= 4.30.0`（工具接口按该版本编写，不兼容更早版本）。
@@ -103,6 +103,9 @@ AstrBot 的 `html_render` 走**远程**文转图服务（默认 `https://t2i.sou
 | `mugshot_measure_heart_rate` | 下发心率测量，等待测完自动上报 | `device`（必填） |
 | `mugshot_measure_blood_pressure` | 下发血压测量，等待测完自动上报 | `device`（必填） |
 | `mugshot_measure_spo2` | 下发血氧测量，等待测完自动上报 | `device`（必填） |
+| `mugshot_refresh_device` | 唤醒指定设备立即上报一次最新状态 | `device`（必填） |
+| `mugshot_refresh_all` | 唤醒所有在线设备立即上报，返回刷新概览 | 无 |
+| `mugshot_device_history` | 查询指定设备最近上报记录（时间 / 应用 / 屏幕 / 电量） | `device`（必填） |
 
 例如直接对模型说「让我的手机连接的手表测一下心率」。需要同时升级服务端和 Android App，并保持设备在线、手表已连接；同一设备一次只能测一项。测量失败或超时会明确返回失败，历史缓存不会作为本次读数。
 

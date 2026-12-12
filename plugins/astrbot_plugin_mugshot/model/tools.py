@@ -4,6 +4,8 @@
 注册方式见 main.py：self.context.add_llm_tools(*build_tools())。
 """
 
+import asyncio
+
 from astrbot.api import FunctionTool, ToolExecResult
 from astrbot.api.agents import AstrAgentContext, ContextWrapper
 from pydantic import Field
@@ -255,6 +257,153 @@ class MugshotMeasureSpo2Tool(FunctionTool[AstrAgentContext]):
         )
 
 
+@dataclass
+class MugshotRefreshDeviceTool(FunctionTool[AstrAgentContext]):
+    """唤醒指定设备立即上报一次最新状态。"""
+
+    name: str = "mugshot_refresh_device"
+    description: str = (
+        "让某台 Mugshot 设备立即向服务端上报一次最新状态（唤醒设备并等待其实时上报）。"
+        "当用户要求「刷新一下手机」「让设备更新状态」「重新上报」时调用。"
+        "设备离线时只能返回最近缓存，不保证拿到实时数据。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "description": "设备名称或设备 ID，可用 mugshot_list_devices 查询。",
+                }
+            },
+            "required": ["device"],
+        }
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        device = str(kwargs.get("device") or "").strip()
+        if not device:
+            return "缺少参数 device（设备名称或设备 ID）。"
+        try:
+            resp = await server.get_status(device, True)
+        except Exception as err:
+            return f"刷新设备 {device} 失败：{err}"
+
+        v = status_view(resp)
+        live = resp.get("data_source") == "live"
+        lines = [
+            f"设备：{v['device_name']}（{v['device_model']}，{v['device_id_short']}）",
+            f"刷新结果：{'已实时上报' if live else '未拿到实时数据（' + (v.get('note') or '缓存或超时') + '）'}",
+            f"在线：{'是' if v['online'] else '否'}；正在使用：{v['foreground_app']}",
+            f"屏幕：{v['screen']}；电量：{v['battery_text']}（{v['charging']}）；网络：{v['network']}",
+        ]
+        if v.get("watch_on"):
+            lines.append(f"手表：{v['watch_name']} {v['watch_state_text']}，{v['watch_line']}")
+        lines.append(f"数据来源：{v['source_text']}（{v['report_time']}）")
+        return "\n".join(lines)
+
+
+@dataclass
+class MugshotRefreshAllTool(FunctionTool[AstrAgentContext]):
+    """唤醒所有在线设备立即上报一次。"""
+
+    name: str = "mugshot_refresh_all"
+    description: str = (
+        "让所有在线的 Mugshot 设备立即向服务端上报一次最新状态，返回刷新后的设备概览。"
+        "当用户要求「全部刷新」「刷新所有设备」「让所有手机上报」时调用。离线设备会跳过。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {"type": "object", "properties": {}, "required": []}
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        try:
+            resp = await server.get_devices()
+        except Exception as err:
+            return f"获取设备列表失败：{err}"
+        devices = sort_devices_by_usage(resp.get("devices") or [])
+        if not devices:
+            return "目前没有任何设备接入。"
+
+        online = [d for d in devices if d.get("online")]
+        if not online:
+            lines = [f"共 {len(devices)} 台设备，当前全部离线，无需刷新。"]
+            for d in devices:
+                v = device_view(d)
+                lines.append(f"- {v['device_name']}（{v['device_model']}）：离线，最后上报 {v['last_report_ago']}")
+            return "\n".join(lines)
+
+        results = await asyncio.gather(
+            *(server.get_status(d.get("device_name") or d.get("device_id"), True) for d in online),
+            return_exceptions=True,
+        )
+        live = degraded = 0
+        refreshed = []
+        for d, res in zip(online, results):
+            if isinstance(res, Exception) or not (isinstance(res, dict) and res.get("device")):
+                degraded += 1
+                refreshed.append((d, None))
+                continue
+            if res.get("data_source") == "live":
+                live += 1
+            else:
+                degraded += 1
+            refreshed.append((d, res))
+
+        lines = [
+            f"共 {len(devices)} 台设备：在线 {len(online)} 台已触发上报，"
+            f"{live} 台实时返回，{degraded} 台未实时返回（冷却 / 超时 / 离线）。"
+        ]
+        for d, res in refreshed:
+            v = status_view(res) if res else device_view(d)
+            online_now = bool(res and res.get("device", {}).get("online"))
+            lines.append(
+                f"- {v['device_name']}（{v['device_model']}）："
+                f"{'在线' if online_now else '离线'}，正在使用 {v.get('foreground_app') or '无数据'}"
+            )
+        return "\n".join(lines)
+
+
+@dataclass
+class MugshotDeviceHistoryTool(FunctionTool[AstrAgentContext]):
+    """查询单台设备最近上报历史。"""
+
+    name: str = "mugshot_device_history"
+    description: str = (
+        "查询某台 Mugshot 设备最近的上报记录（时间、前台应用、屏幕、电量），用于回答"
+        "「刚才用过什么」「最近在干嘛」。当用户询问单台设备的使用历史 / 轨迹时调用。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "type": "string",
+                    "description": "设备名称或设备 ID，可用 mugshot_list_devices 查询。",
+                }
+            },
+            "required": ["device"],
+        }
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        device = str(kwargs.get("device") or "").strip()
+        if not device:
+            return "缺少参数 device（设备名称或设备 ID）。"
+        try:
+            resp = await server.get_status(device, False)
+        except Exception as err:
+            return f"查询设备 {device} 历史失败：{err}"
+        v = status_view(resp)
+        lines = [f"设备：{v['device_name']}（{v['device_model']}）最近上报记录："]
+        if not v.get("recent"):
+            lines.append("暂无历史记录。")
+            return "\n".join(lines)
+        for h in v["recent"]:
+            lines.append(f"- {h['time']}：{h['app']}（{h['screen']}，电量 {h['battery']}）")
+        return "\n".join(lines)
+
+
 def build_tools():
     return [
         MugshotDevicesTool(),
@@ -264,4 +413,7 @@ def build_tools():
         MugshotMeasureHeartRateTool(),
         MugshotMeasureBloodPressureTool(),
         MugshotMeasureSpo2Tool(),
+        MugshotRefreshDeviceTool(),
+        MugshotRefreshAllTool(),
+        MugshotDeviceHistoryTool(),
     ]

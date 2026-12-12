@@ -1,7 +1,7 @@
 """Mugshot —— AstrBot 插件入口。
 
 指令组 `/mugshot`（云崽版 `#<别名><动作>` 的移植），所有卡片回复走 html_render 渲染成图片，
-渲染失败自动降级为纯文本；同时注册 7 个 LLM 工具（见 model/tools.py）供大模型直接调用。
+渲染失败自动降级为纯文本；同时注册 10 个 LLM 工具（见 model/tools.py）供大模型直接调用。
 """
 
 import asyncio
