@@ -244,7 +244,13 @@ object LspStatus {
         val stamp = if (s.updatedAt > 0) "，模块写入于 ${timeFmt.format(Date(s.updatedAt))}" else ""
         val via = if (s.probePath.isNotBlank()) "（探针 ${s.probePath}）" else ""
         val caveat = if (!s.filesAccessible && !s.frameworkFiles) "（框架目录当前不可读，不代表未安装）" else ""
-        val entry = if (s.entryFresh) "设置入口：已注入" else "设置入口：未检测到注入"
+        // 设置进程受 SELinux 限制通常写不了系统属性，读不到回执不代表没注入，
+        // 这里不判定为「未注入」，避免误导去反复重装模块。
+        val entry = if (s.entryFresh) {
+            "设置入口：已注入"
+        } else {
+            "设置入口：未收到设置进程回执（打开系统设置首页查看是否出现）"
+        }
         val hierarchy = if (s.entryHierarchy.isNotBlank()) "\n层级：${s.entryHierarchy}" else ""
         return "$head$via\n框架：$manager$caveat\n使用情况访问：$usage$stamp\n$entry$hierarchy"
     }

@@ -282,72 +282,123 @@ class MugshotHook : IXposedHookLoadPackage {
             publishEntryStatus()
             return
         }
-        insertAfterRow(activity, decor, anchor, 0)
+        insertAfterRow(activity, decor, anchor)
     }
 
     /**
-     * 在 [start] 所在整行的下一行插入入口；布局后若与锚点同一水平带则上溯一层重试。
+     * 在「我的设备」所在行的下面插入一整行入口。
+     *
+     * 各 ROM 卡片内部层级差异很大，单一路径很容易插进行内文字容器变成横排，
+     * 所以按优先级准备多个候选插入点逐个尝试：每插一次等一帧布局，用
+     * 「占满整行宽度 + 不与锚点同一水平行」两个条件校验，不合格就换下一个候选。
      */
-    private fun insertAfterRow(activity: Activity, decor: ViewGroup, start: View, depth: Int) {
+    private fun insertAfterRow(activity: Activity, decor: ViewGroup, anchor: View) {
+        val points = buildInsertPoints(anchor, decor)
+        if (points.isEmpty()) {
+            XposedBridge.log("$TAG 没有可用插入点，退回内容宿主顶部")
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
+        }
+        tryInsertPoint(activity, decor, anchor, points, 0)
+    }
+
+    /** 按优先级列出候选插入点：(宿主容器, 插入下标)。 */
+    private fun buildInsertPoints(anchor: View, decor: ViewGroup): List<Pair<ViewGroup, Int>> {
+        val points = ArrayList<Pair<ViewGroup, Int>>()
+        // 1. 可点击的设置项整行之后（行内文字/图标子容器一般不可点击）
+        collectRowPoint(anchor, decor, requireClickable = true)?.let { points += it }
+        // 2. 退化为「垂直排列且子项占满父宽」的整行之后
+        collectRowPoint(anchor, decor, requireClickable = false)?.let { points += it }
+        // 3. 有背景的卡片之后（卡片列表层，独立成卡）
+        collectCardPoint(anchor)?.let { points += it }
+        return points.distinct()
+    }
+
+    private fun collectRowPoint(
+        anchor: View,
+        decor: ViewGroup,
+        requireClickable: Boolean,
+    ): Pair<ViewGroup, Int>? {
+        var node: View = anchor
+        while (true) {
+            val parent = node.parent as? ViewGroup ?: return null
+            val vertical = (parent as? LinearLayout)?.orientation == LinearLayout.VERTICAL
+            val wide = parent.width > 0 && node.width >= parent.width * 0.6f
+            val wideHost = decor.width <= 0 || parent.width >= decor.width * 0.5f
+            if (vertical && wide && wideHost && (!requireClickable || node.isClickable)) {
+                val idx = parent.indexOfChild(node)
+                if (idx >= 0) return parent to idx + 1
+            }
+            // 卡片是 RecyclerView 的 item 时不能往列表里塞兄弟节点，改为追加到卡片内部末尾
+            if (isRecyclerLike(parent)) {
+                val card = node as? ViewGroup ?: return null
+                return card to card.childCount
+            }
+            node = parent
+        }
+    }
+
+    /** 找「带背景的卡片」，把入口插到这张卡片之后（独立成卡）。 */
+    private fun collectCardPoint(anchor: View): Pair<ViewGroup, Int>? {
+        var node: View = anchor
+        while (true) {
+            val parent = node.parent as? ViewGroup ?: return null
+            val group = node as? ViewGroup
+            if (group != null && group.background != null && !isRecyclerLike(parent)) {
+                val idx = parent.indexOfChild(node)
+                if (idx >= 0) return parent to idx + 1
+            }
+            node = parent
+        }
+    }
+
+    private fun tryInsertPoint(
+        activity: Activity,
+        decor: ViewGroup,
+        anchor: View,
+        points: List<Pair<ViewGroup, Int>>,
+        index: Int,
+    ) {
         if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
-        if (depth > 5) {
-            XposedBridge.log("$TAG 上溯 $depth 层仍不合适，改为挂到内容宿主顶部")
+        if (index >= points.size) {
+            XposedBridge.log("$TAG 候选点都不合适，退回内容宿主顶部")
             fallbackEntryAtTop(activity, decor)
             publishEntryStatus()
             return
         }
-
-        // 找「整行」：优先取可点击的设置项整行（行内的文字/图标子容器一般不可点击），
-        // 其次退化为「父容器垂直排列且子项占满父宽」的层级。
-        var node: View = start
-        var parent = node.parent as? ViewGroup
-        var clickableRow: View? = null
-        var clickableParent: ViewGroup? = null
-        run {
-            var n: View = start
-            var p = n.parent as? ViewGroup
-            while (p != null) {
-                val vertical = (p as? LinearLayout)?.orientation == LinearLayout.VERTICAL
-                if (n.isClickable && vertical && p.width > 0 && n.width >= p.width * 0.6f) {
-                    clickableRow = n
-                    clickableParent = p
-                    break
-                }
-                n = p
-                p = p.parent as? ViewGroup
-            }
-        }
-        val rowView = clickableRow
-        val rowParent = clickableParent
-        if (rowView != null && rowParent != null) {
-            node = rowView
-            parent = rowParent
-        } else {
-            while (parent != null) {
-                val vertical = (parent as? LinearLayout)?.orientation == LinearLayout.VERTICAL
-                val wide = parent.width > 0 && node.width >= parent.width * 0.7f
-                if (vertical && wide) break
-                node = parent
-                parent = parent.parent as? ViewGroup
-            }
-        }
-        if (parent == null) {
-            fallbackEntryAtTop(activity, decor)
-            publishEntryStatus()
-            return
-        }
-
-        val idx = parent.indexOfChild(node)
-        if (idx < 0) {
-            fallbackEntryAtTop(activity, decor)
-            publishEntryStatus()
-            return
-        }
-
-        val host = parent
-        val anchor = start
+        val (host, rawIdx) = points[index]
+        val at = rawIdx.coerceIn(0, host.childCount)
         val entry = buildEntryRow(activity)
-        val lp: ViewGroup.LayoutParams = if (host is LinearLayout) {
+        try {
+            host.addView(entry, at, fullWidthParams(host))
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG 候选 $index 插入失败：${t.message}")
+            tryInsertPoint(activity, decor, anchor, points, index + 1)
+            return
+        }
+        entryHierarchy = "p$index@${host.javaClass.simpleName}#$at"
+        XposedBridge.log("$TAG 尝试候选 $index：$entryHierarchy")
+
+        afterNextLayout(host) {
+            val v = decor.findViewWithTag<View>(ENTRY_TAG) ?: return@afterNextLayout
+            val wide = decor.width <= 0 || v.width >= decor.width * 0.7f
+            if (wide && !sameHorizontalBand(anchor, v)) {
+                XposedBridge.log("$TAG 入口行落位通过（$entryHierarchy，宽 ${v.width}px）")
+                publishEntryStatus()
+                return@afterNextLayout
+            }
+            (v.parent as? ViewGroup)?.removeView(v)
+            XposedBridge.log(
+                "$TAG 候选 $index 不合格（宽 ${v.width}/${decor.width}，" +
+                    "同行=${sameHorizontalBand(anchor, v)}），试下一个"
+            )
+            tryInsertPoint(activity, decor, anchor, points, index + 1)
+        }
+    }
+
+    private fun fullWidthParams(host: ViewGroup): ViewGroup.LayoutParams =
+        if (host is LinearLayout) {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -358,36 +409,9 @@ class MugshotHook : IXposedHookLoadPackage {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             )
         }
-        try {
-            host.addView(entry, idx + 1, lp)
-        } catch (t: Throwable) {
-            XposedBridge.log("$TAG 插入入口行失败：${t.message}")
-            fallbackEntryAtTop(activity, decor)
-            publishEntryStatus()
-            return
-        }
 
-        entryHierarchy = "row=${node.javaClass.simpleName}@${host.javaClass.simpleName}"
-        XposedBridge.log("$TAG 入口行插入 ${entryHierarchy} 第 ${idx + 1} 位")
-
-        // 布局完成后校验：既要占满整行宽度，也不能和「我的设备」落在同一水平行；
-        // 任一不满足都说明层级选错（塞进了行内文字容器或成了横排），上溯一层重来。
-        afterNextLayout(host) {
-            val v = decor.findViewWithTag<View>(ENTRY_TAG) ?: return@afterNextLayout
-            val wideEnough = decor.width <= 0 || v.width >= decor.width * 0.7f
-            if (wideEnough && !sameHorizontalBand(anchor, v)) {
-                XposedBridge.log("$TAG 入口行位置校验通过（${entryHierarchy}，宽 ${v.width}px）")
-                publishEntryStatus()
-                return@afterNextLayout
-            }
-            (v.parent as? ViewGroup)?.removeView(v)
-            XposedBridge.log(
-                "$TAG 入口行校验未通过（宽 ${v.width}px / 同屏宽 ${decor.width}px，" +
-                    "同行=${sameHorizontalBand(anchor, v)}），上溯一层重试"
-            )
-            insertAfterRow(activity, decor, host, depth + 1)
-        }
-    }
+    private fun isRecyclerLike(v: ViewGroup): Boolean =
+        v.javaClass.name.contains("RecyclerView")
 
     /** 两视图在屏幕上是否处于同一水平带（纵向区间相交即为同一行）。 */
     private fun sameHorizontalBand(a: View, b: View): Boolean {
