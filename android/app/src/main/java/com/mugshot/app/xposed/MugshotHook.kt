@@ -273,8 +273,8 @@ class MugshotHook : IXposedHookLoadPackage {
 
         val anchor = findTextView(decor, ANCHOR_TEXT)
         if (anchor == null) {
-            // 设置主页的 Fragment 内容通常比 onCreate 晚一两帧，短重试后再兜底
-            if (attempt < 6) {
+            // 设置主页的 Fragment 内容通常比 onCreate 晚几帧，短暂重试（约 4 秒）后再兜底
+            if (attempt < 10) {
                 decor.postDelayed({ attachEntryCard(activity, decor, attempt + 1) }, 400)
                 return
             }
@@ -495,6 +495,13 @@ class MugshotHook : IXposedHookLoadPackage {
         val ctx: Context = activity
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
+        // 跟随系统深浅色：入口行没有自带背景，深色模式下必须换成浅色文字，否则看不见
+        val night = (ctx.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val titleColor = if (night) 0xFFEDEDED.toInt() else 0xFF1A1A1A.toInt()
+        val descColor = if (night) 0xFF9A9A9A.toInt() else 0xFF8A8A8A.toInt()
+        val arrowColor = if (night) 0xFF7A7A7A.toInt() else 0xFFB0B0B0.toInt()
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -530,13 +537,13 @@ class MugshotHook : IXposedHookLoadPackage {
         }
         val title = TextView(ctx).apply {
             text = "Mugshot"
-            setTextColor(0xFF1A1A1A.toInt())
+            setTextColor(titleColor)
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
         }
         val desc = TextView(ctx).apply {
             text = "设备状态远程上报"
-            setTextColor(0xFF8A8A8A.toInt())
+            setTextColor(descColor)
             textSize = 13f
             setPadding(0, dp(3), 0, 0)
         }
@@ -546,7 +553,7 @@ class MugshotHook : IXposedHookLoadPackage {
         // 右：箭头
         val arrow = TextView(ctx).apply {
             text = "›"
-            setTextColor(0xFFB0B0B0.toInt())
+            setTextColor(arrowColor)
             textSize = 22f
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
