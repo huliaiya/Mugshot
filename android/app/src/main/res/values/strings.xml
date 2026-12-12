@@ -20,6 +20,9 @@
     <string name="btn_usage">授予"使用情况访问权限"</string>
     <string name="btn_battery">申请电池优化白名单</string>
     <string name="btn_autostart">厂商自启动设置引导</string>
+    <string name="btn_notification">重新授予通知权限</string>
+    <string name="btn_bluetooth">授予蓝牙权限</string>
+    <string name="btn_install">允许安装未知应用</string>
     <string name="btn_check_update">检查应用更新</string>
     <string name="btn_privacy">查看隐私政策</string>
     <string name="btn_retest">重新测试连接</string>
@@ -32,6 +35,8 @@
     <string name="perm_name_usage">使用情况访问权限</string>
     <string name="perm_name_battery">电池优化白名单</string>
     <string name="perm_name_notification">通知权限</string>
+    <string name="perm_name_bluetooth">蓝牙权限</string>
+    <string name="perm_name_install">安装未知应用权限</string>
     <string name="home_section_shizuku">Shizuku 增强（可选）</string>
     <string name="home_section_lsp">LSPosed 模块（可选）</string>
     <string name="lsp_hint">勾选「系统」作用域自动放行使用情况访问权限；勾选「设置」作用域在设置主页顶部注入 Mugshot 快捷入口。未安装或未启用时仍可手动授权使用</string>

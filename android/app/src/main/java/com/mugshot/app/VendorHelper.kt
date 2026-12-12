@@ -65,6 +65,40 @@ object VendorHelper {
         openAppDetails(activity)
     }
 
+    /** 手表功能所需的运行时权限：Android 12+ 用蓝牙扫描/连接，旧版本用定位。 */
+    fun bluetoothPermissions(): List<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+    /** 尚未授予的蓝牙/定位权限。 */
+    fun missingBluetoothPermissions(ctx: Context): List<String> =
+        bluetoothPermissions().filter {
+            ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+        }
+
+    /** 未知来源安装权限（应用内自更新安装 APK 需要，Android 8+ 特殊权限）。 */
+    fun canRequestPackageInstalls(ctx: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.packageManager.canRequestPackageInstalls()
+        } else {
+            true
+        }
+
+    /** 跳转"允许来自此来源的应用"设置页。 */
+    fun openUnknownSourceSettings(activity: Activity) {
+        try {
+            activity.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    .setData(Uri.parse("package:${activity.packageName}")),
+            )
+        } catch (_: Exception) {
+            openAppDetails(activity)
+        }
+    }
+
     private fun startActivitySafely(activity: Activity, intent: Intent): Boolean = try {
         activity.startActivity(intent)
         true

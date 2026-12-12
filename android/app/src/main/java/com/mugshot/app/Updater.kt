@@ -3,7 +3,6 @@ package com.mugshot.app
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import androidx.core.content.FileProvider
@@ -166,7 +165,7 @@ object Updater {
             !activity.packageManager.canRequestPackageInstalls()
         ) {
             LogStore.log("update", "未授予「安装未知应用」权限，先跳转授权页（授权后再次检查更新即可安装）")
-            openUnknownSourceSettings(activity)
+            VendorHelper.openUnknownSourceSettings(activity)
             return
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -178,17 +177,7 @@ object Updater {
             LogStore.log("update", "已拉起系统安装器（${apk.length() / 1024}KB）")
         } catch (e: Exception) {
             LogStore.log("update", "拉起安装器失败（${e.message ?: "未知错误"}），转授权页")
-            openUnknownSourceSettings(activity)
-        }
-    }
-
-    private fun openUnknownSourceSettings(activity: Activity) {
-        try {
-            activity.startActivity(
-                Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                    .setData(Uri.parse("package:${activity.packageName}")),
-            )
-        } catch (_: Exception) {
+            VendorHelper.openUnknownSourceSettings(activity)
         }
     }
 }

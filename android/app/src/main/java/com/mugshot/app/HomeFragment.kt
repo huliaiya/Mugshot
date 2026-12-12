@@ -1,6 +1,5 @@
 package com.mugshot.app
 
-import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -13,7 +12,6 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -55,6 +53,9 @@ class HomeFragment : Fragment(), WsClient.Listener {
     private lateinit var watchStatus: TextView
     private lateinit var watchBody: LinearLayout
     private lateinit var watchUnbind: Button
+    private lateinit var btnNotification: Button
+    private lateinit var btnBluetooth: Button
+    private lateinit var btnInstall: Button
 
     private val watchListener: (WatchManager.Snapshot) -> Unit = { s ->
         if (view != null) renderWatch(s)
@@ -136,6 +137,16 @@ class HomeFragment : Fragment(), WsClient.Listener {
         view.findViewById<Button>(R.id.btn_usage).setOnClickListener { VendorHelper.openUsageAccessSettings(requireActivity()) }
         view.findViewById<Button>(R.id.btn_battery).setOnClickListener { VendorHelper.requestIgnoreBatteryOptimizations(requireActivity()) }
         view.findViewById<Button>(R.id.btn_autostart).setOnClickListener { VendorHelper.openAutostartSettings(requireActivity()) }
+
+        btnNotification = view.findViewById(R.id.btn_notification)
+        btnBluetooth = view.findViewById(R.id.btn_bluetooth)
+        btnInstall = view.findViewById(R.id.btn_install)
+        btnNotification.setOnClickListener { VendorHelper.requestNotificationPermission(requireActivity(), REQ_NOTIFICATION) }
+        btnBluetooth.setOnClickListener {
+            val missing = VendorHelper.missingBluetoothPermissions(requireContext())
+            if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQ_BLUETOOTH)
+        }
+        btnInstall.setOnClickListener { VendorHelper.openUnknownSourceSettings(requireActivity()) }
 
         // 先回显最近一次缓存，避免卡片空白；后台轮询随后刷新为最新数据
         renderCached()
@@ -321,7 +332,13 @@ class HomeFragment : Fragment(), WsClient.Listener {
         val missing = mutableListOf<String>()
         if (!StatusCollector.hasUsageAccess(requireContext())) missing.add(getString(R.string.perm_name_usage))
         if (!VendorHelper.isIgnoringBatteryOptimizations(requireContext())) missing.add(getString(R.string.perm_name_battery))
-        if (VendorHelper.needsNotificationPermission(requireActivity())) missing.add(getString(R.string.perm_name_notification))
+        val needNotification = VendorHelper.needsNotificationPermission(requireActivity())
+        if (needNotification) missing.add(getString(R.string.perm_name_notification))
+        val missingBluetooth = VendorHelper.missingBluetoothPermissions(requireContext())
+        if (missingBluetooth.isNotEmpty()) missing.add(getString(R.string.perm_name_bluetooth))
+        val needInstall = !VendorHelper.canRequestPackageInstalls(requireContext())
+        if (needInstall) missing.add(getString(R.string.perm_name_install))
+
         permPanel.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
         view?.findViewById<TextView>(R.id.perm_hint)?.text =
             if (missing.isEmpty()) getString(R.string.perm_all_ok)
@@ -329,6 +346,11 @@ class HomeFragment : Fragment(), WsClient.Listener {
         if (missing.isNotEmpty()) {
             view?.findViewById<TextView>(R.id.perm_vendor_hint)?.text = VendorHelper.vendorHint(requireContext())
         }
+
+        // 各入口按对应权限是否缺失显隐
+        btnNotification.visibility = if (needNotification) View.VISIBLE else View.GONE
+        btnBluetooth.visibility = if (missingBluetooth.isNotEmpty()) View.VISIBLE else View.GONE
+        btnInstall.visibility = if (needInstall) View.VISIBLE else View.GONE
     }
 
     private fun refreshProbeState() {
@@ -452,16 +474,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
         WatchManager.setEnabled(true)
     }
 
-    private fun missingWatchPermissions(): List<String> {
-        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            listOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        return needed.filter {
-            ContextCompat.checkSelfPermission(requireContext(), it) != PackageManager.PERMISSION_GRANTED
-        }
-    }
+    private fun missingWatchPermissions(): List<String> =
+        VendorHelper.missingBluetoothPermissions(requireContext())
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         if (requestCode == REQ_WATCH) {
@@ -472,6 +486,11 @@ class HomeFragment : Fragment(), WsClient.Listener {
                 watchSwitch.setCheckedInstant(false)
                 Toast.makeText(requireContext(), R.string.watch_perm_denied, Toast.LENGTH_LONG).show()
             }
+            refreshPermPanel()
+            return
+        }
+        if (requestCode == REQ_BLUETOOTH || requestCode == REQ_NOTIFICATION) {
+            refreshPermPanel()
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -585,6 +604,8 @@ class HomeFragment : Fragment(), WsClient.Listener {
 
     private companion object {
         const val REQ_WATCH = 2101
+        const val REQ_BLUETOOTH = 2102
+        const val REQ_NOTIFICATION = 2103
         const val DASH = "—"
     }
 
