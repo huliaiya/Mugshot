@@ -448,49 +448,57 @@ func main() {
 	}()
 
 	u.startPolling()
-	// 有系统托盘时：关闭窗口只隐藏，进程继续在后台运行，真正退出走托盘菜单；
-	// 不支持托盘的环境（如无桌面会话）退回"关窗即退出"，避免窗口消失后无从恢复。
-	trayOn := u.setupTray(a, w)
-	if u.trayBtn != nil && !trayOn {
-		// 没有托盘时隐藏窗口就没有入口再打开，直接禁用该按钮
-		u.trayBtn.Disable()
-	}
-	if trayOn {
-		if u.trayHint != nil {
-			u.trayHint.SetText("托盘已启用：关闭窗口只隐藏，托盘菜单可显示窗口、重启/停止/启动服务。")
-		}
-		w.SetCloseIntercept(func() { w.Hide() })
-		ensureAutostart()
-	} else {
-		if u.trayHint != nil {
-			u.trayHint.SetText("当前桌面会话不支持系统托盘（缺少 DBus / StatusNotifier 宿主），关闭窗口将退出程序。")
-		}
-		w.SetCloseIntercept(func() {
-			u.stop()
-			w.Close()
+
+	// 先按"无托盘"兜底：关窗即退出；托盘可用性放到后台探测完成后再切换。
+	// 原来在主线程同步连 DBus，会话总线握手一旦挂起（无读超时）会冻结界面，
+	// 弹出"强行停止 / 等待"的无响应框；阻塞探测因此移到后台 goroutine，
+	// 结果再通过 fyne.Do 回主线程安装托盘与关闭拦截。
+	w.SetCloseIntercept(func() {
+		u.stop()
+		w.Close()
+	})
+
+	go func() {
+		// 阻塞的 DBus 会话总线探测放在后台 goroutine，不占界面线程；
+		// 探测通过后再把托盘安装、菜单与关闭拦截切回主线程执行。
+		trayOn := trayAvailable()
+		fyne.Do(func() {
+			if !trayOn {
+				if u.trayBtn != nil {
+					u.trayBtn.Disable()
+				}
+				if u.trayHint != nil {
+					u.trayHint.SetText("当前桌面会话不支持系统托盘（缺少 DBus / StatusNotifier 宿主），关闭窗口将退出程序。")
+				}
+				return
+			}
+			u.setupTray(a, w)
+			if u.trayBtn != nil {
+				u.trayBtn.Enable()
+			}
+			if u.trayHint != nil {
+				u.trayHint.SetText("托盘已启用：关闭窗口只隐藏，托盘菜单可显示窗口、重启/停止/启动服务。")
+			}
+			w.SetCloseIntercept(func() { w.Hide() })
+			ensureAutostart()
+			// --minimized：登录自启动时直接收进托盘，不弹主窗口（无托盘时仍显示窗口）
+			if minimized {
+				w.Hide()
+			}
 		})
-	}
-	// --minimized：登录自启动时直接收进托盘，不弹主窗口（无托盘时仍显示窗口）
-	if trayOn && minimized {
-		w.Hide()
-		a.Run()
-		return
-	}
+	}()
+
 	w.ShowAndRun()
 }
 
 // setupTray 把窗口收进系统托盘，托盘菜单提供"显示主窗口"与"退出"。
 // 设置托盘菜单后，Fyne 在关闭最后一个窗口时不再退出应用，
 // 配合关闭拦截即可实现"关窗即最小化到托盘、后台继续运行"。
+// 调用前需已通过 trayAvailable() 确认会话总线可达。
 // 返回是否成功启用托盘。
 func (u *ui) setupTray(a fyne.App, w fyne.Window) bool {
 	desk, ok := a.(desktop.App)
 	if !ok {
-		return false
-	}
-	// Linux 托盘依赖 DBus（StatusNotifier）。会话总线不可用时 systray 会连不上，
-	// 退出时反而会空指针崩溃，因此先探测可达性，不可达就不启用托盘。
-	if !trayAvailable() {
 		return false
 	}
 	desk.SetSystemTrayIcon(fyne.NewStaticResource("mugshot.png", iconPNG))
