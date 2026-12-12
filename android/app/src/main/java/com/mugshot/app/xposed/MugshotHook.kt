@@ -235,12 +235,10 @@ class MugshotHook : IXposedHookLoadPackage {
                 // 只在任务根 Activity（设置主页）注入，避免二级页面重复出现
                 if (!activity.isTaskRoot) return
                 val decor = activity.window?.decorView as? ViewGroup ?: return
-                if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
 
-                val card = buildEntryCard(activity)
-                decor.addView(card, 0)
-                publishEntryStatus()
-                XposedBridge.log("$TAG 已在设置主页注入 Mugshot 快捷入口")
+                // onCreate 时 Fragment 内容可能还没填充完，post 到下一帧再定位挂载，
+                // 避免根布局还是空壳时把卡片挂错层级。
+                decor.post { attachEntryCard(activity, decor) }
             }
         }
 
@@ -251,21 +249,64 @@ class MugshotHook : IXposedHookLoadPackage {
         }
     }
 
+    /** 把入口卡片挂到设置主页最顶部；单容器/列表宿主改走顶层悬浮，避免挂错层级或被回收覆盖。 */
+    private fun attachEntryCard(activity: Activity, decor: ViewGroup) {
+        if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
+        val card = buildEntryCard(activity)
+
+        val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
+        // 内容根布局：content 下第一个 ViewGroup；找不到就用 content 本身
+        var root: ViewGroup? = null
+        for (i in 0 until content.childCount) {
+            val c = content.getChildAt(i)
+            if (c is ViewGroup) { root = c; break }
+        }
+        val host = root ?: content
+
+        if (isLinearLayoutHost(host)) {
+            // 线性/约束布局可以把卡片作为第一个子 View 排在最前；其余单容器
+            // （SwipeRefreshLayout / CoordinatorLayout / FrameLayout / 列表等）
+            // 只挂顶层悬浮 banner，避免往单 child 容器里塞第二个 View 或被 adapter 回收。
+            host.addView(card, 0)
+            XposedBridge.log("$TAG 入口已插入 ${host.javaClass.simpleName} 顶部")
+        } else {
+            content.addView(card, content.childCount)
+            XposedBridge.log("$TAG 宿主为 ${host.javaClass.simpleName}，入口以悬浮 banner 置顶")
+        }
+        publishEntryStatus()
+    }
+
+    /** 可线性排列多个子 View 的宿主：卡片才能作为第一个子 View 插入置顶。 */
+    private fun isLinearLayoutHost(v: ViewGroup): Boolean {
+        val name = v.javaClass.name
+        return name.contains("LinearLayout") ||
+            name.contains("ConstraintLayout") ||
+            name.contains("GridLayout") ||
+            name.contains("FlexboxLayout")
+    }
+
     private fun buildEntryCard(activity: Activity): View {
         val ctx: Context = activity
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
-        val statusBar = statusBarHeight(ctx)
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             tag = ENTRY_TAG
-            setPadding(dp(16), dp(14) + statusBar, dp(16), dp(14))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             background = GradientDrawable().apply {
                 setColor(0xFF1F6FEB.toInt())
                 cornerRadius = dp(12).toFloat()
             }
             elevation = dp(4).toFloat()
+            layoutParams = ViewGroup.MarginLayoutParams(
+                ViewGroup.MarginLayoutParams.MATCH_PARENT,
+                ViewGroup.MarginLayoutParams.WRAP_CONTENT,
+            ).apply {
+                leftMargin = dp(12)
+                rightMargin = dp(12)
+                topMargin = dp(8)
+            }
         }
 
         val title = TextView(ctx).apply {
@@ -306,12 +347,6 @@ class MugshotHook : IXposedHookLoadPackage {
             .firstNotNullOfOrNull { pm.getLaunchIntentForPackage(it) } ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         ctx.startActivity(intent)
-    }
-
-    private fun statusBarHeight(ctx: Context): Int {
-        val res = ctx.resources
-        val id = res.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) res.getDimensionPixelSize(id) else 0
     }
 
     private fun publishEntryStatus() {
