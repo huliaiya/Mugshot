@@ -358,7 +358,11 @@ func downloadTarGzBinary(url, dest string) error {
 		if err != nil {
 			return err
 		}
-		if hdr.Typeflag == tar.TypeReg && (strings.HasSuffix(hdr.Name, "mugshot-server") || hdr.Name == "mugshot-server") {
+		// 只取压缩包内的服务器二进制本体：用 base 名判断，兼容 mugshot-server、
+		// mugshot-server_linux_arm64 等打包命名，同时避免把子目录里的同名文件写出去
+		base := filepath.Base(hdr.Name)
+		if (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) &&
+			strings.HasPrefix(base, "mugshot-server") && !strings.HasSuffix(base, ".tar.gz") {
 			f, err := os.Create(dest)
 			if err != nil {
 				return err
@@ -408,6 +412,8 @@ func UpdateCheckLoop(cfg *Config) {
 				log.Printf("[update] update_auto_apply 已启用，即将重启到 %s", rel.Tag)
 				time.Sleep(2 * time.Second)
 				osExit(0)
+			} else {
+				log.Printf("[update] 自动更新失败，保持当前版本 %s：%v", releaseTag, err)
 			}
 		}
 	}
