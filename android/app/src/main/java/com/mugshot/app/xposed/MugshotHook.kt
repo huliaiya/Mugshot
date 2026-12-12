@@ -554,11 +554,19 @@ class MugshotHook : IXposedHookLoadPackage {
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
         }
-        val modVer = runCatching {
-            ctx.packageManager.getPackageInfo(APP_ID, 0).versionName
-        }.getOrNull().orEmpty()
+        // 副标题带上模块自身的版本名 + versionCode：dev 包的 versionName 由 CI 回落成固定值，
+        // 只有 versionCode 每次递增，用户一眼就能判断手机上跑的是不是刚装的那个包
+        val modInfo = runCatching { ctx.packageManager.getPackageInfo(APP_ID, 0) }.getOrNull()
+        val modVer = modInfo?.versionName.orEmpty()
+        val modCode = modInfo?.let { info ->
+            if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        } ?: 0L
         val desc = TextView(ctx).apply {
-            text = if (modVer.isEmpty()) "设备状态远程上报" else "设备状态远程上报 · v$modVer"
+            text = when {
+                modVer.isEmpty() -> "设备状态远程上报"
+                modCode > 0 -> "设备状态远程上报 · v$modVer($modCode)"
+                else -> "设备状态远程上报 · v$modVer"
+            }
             setTextColor(descColor)
             textSize = 13f
             setPadding(0, dp(3), 0, 0)
