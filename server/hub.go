@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,27 @@ const (
 	maxMsgSize   = 256 * 1024
 	sendChanSize = 64
 )
+
+// wsUpgrader 两条设备/插件 WS 连接共用。CheckOrigin 只放同源请求：
+// 非浏览器客户端（App / 桌面 GUI）不带 Origin 直接放行；浏览器跨站页面
+// 即使发起握手也过不了令牌校验，这里再拦一层，避免 WS 跨站劫持。
+var wsUpgrader = websocket.Upgrader{
+	ReadBufferSize:  4096,
+	WriteBufferSize: 4096,
+	CheckOrigin:     checkWSOrigin,
+}
+
+func checkWSOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	o, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(o.Host, r.Host)
+}
 
 var errConnClosed = errors.New("connection closed")
 
@@ -177,7 +199,7 @@ func (h *Hub) handleDeviceWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	up := websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096}
+	up := wsUpgrader
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -392,7 +414,7 @@ func (h *Hub) handlePluginWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	up := websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096}
+	up := wsUpgrader
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -665,6 +687,11 @@ func (h *Hub) DropDevice(deviceID string) {
 			delete(h.pending, id)
 		}
 	}
+	// 一并清掉该设备的在途测量标记、按需上报冷却与限流计数，避免删除后
+	// 同 ID 重连被残留的 measuring 标记误判为"已有测量在进行中"。
+	delete(h.measuring, deviceID)
+	delete(h.freshLast, deviceID)
+	delete(h.reportHits, deviceID)
 	h.mu.Unlock()
 	if conn != nil {
 		conn.Close()

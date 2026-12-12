@@ -3,14 +3,16 @@
 //  - 更新方式：git fetch <远端> main && git reset --hard FETCH_HEAD（拉源码覆盖工作区）
 //  - 非 git 目录（如用 tar 包安装）：直接报错，要求改用 git clone -b main 安装
 // 远端地址优先取本地 origin；缺失时回退到配置的 github_repo
-import { exec } from "node:child_process"
+import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { config } from "./config.js"
 
-const execAsync = promisify(exec)
+// 用 execFile（不经 shell）：远端地址作为独立参数传入，避免配置值里的
+// 引号/反引号被 shell 解释造成命令注入。
+const execAsync = promisify(execFile)
 /* global logger */
 
 export const pluginDir = path.resolve(fileURLToPath(new URL("../", import.meta.url)))
@@ -32,7 +34,7 @@ function assertGitRepo() {
 /** 本地当前检出提交（main 分支 HEAD） */
 async function localCommit() {
   assertGitRepo()
-  const { stdout } = await execAsync("git rev-parse HEAD", { cwd: pluginDir, timeout: 15000 })
+  const { stdout } = await execAsync("git", ["rev-parse", "HEAD"], { cwd: pluginDir, timeout: 15000 })
   const full = stdout.trim()
   if (!full) throw new Error("无法读取本地提交（git rev-parse HEAD）")
   return full
@@ -42,7 +44,7 @@ async function localCommit() {
 async function resolveRemoteUrl() {
   assertGitRepo()
   try {
-    const { stdout } = await execAsync("git remote get-url origin", { cwd: pluginDir, timeout: 15000 })
+    const { stdout } = await execAsync("git", ["remote", "get-url", "origin"], { cwd: pluginDir, timeout: 15000 })
     const url = stdout.trim()
     if (url) return url
   } catch {}
@@ -54,7 +56,7 @@ async function resolveRemoteUrl() {
 async function remoteMainCommit() {
   const url = await resolveRemoteUrl()
   return withCandidates(url, async u => {
-    const { stdout } = await execAsync(`git ls-remote "${u}" refs/heads/main`, { cwd: pluginDir, timeout: 20000 })
+    const { stdout } = await execAsync("git", ["ls-remote", u, "refs/heads/main"], { cwd: pluginDir, timeout: 20000 })
     const sha = stdout.trim().split(/\s+/)[0]
     if (!sha) throw new Error("远端没有 main 分支，请确认仓库地址")
     return sha
@@ -115,8 +117,8 @@ export async function updatePlugin() {
   // 拉取 main 分支源码后硬重置覆盖本地工作区（本地改动会被覆盖）；
   // 网络不稳时自动切换镜像候选源重试
   await withCandidates(url, async u => {
-    await execAsync(`git fetch --quiet "${u}" main`, { cwd: pluginDir, timeout: 90000 })
-    await execAsync("git reset --hard FETCH_HEAD", { cwd: pluginDir, timeout: 60000 })
+    await execAsync("git", ["fetch", "--quiet", u, "main"], { cwd: pluginDir, timeout: 90000 })
+    await execAsync("git", ["reset", "--hard", "FETCH_HEAD"], { cwd: pluginDir, timeout: 60000 })
   })
   cache = null
   let after = check.latest

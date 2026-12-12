@@ -79,3 +79,24 @@ func TestDeviceActionRejectsUnknown(t *testing.T) {
 		t.Fatalf("missing device status = %d, want 404", rec.Code)
 	}
 }
+
+func TestDropDeviceClearsPerDeviceState(t *testing.T) {
+	_, _, hub := newDeviceAdminAPI(t)
+	id := "dev-state"
+	hub.mu.Lock()
+	hub.measuring[id] = true
+	hub.freshLast[id] = nowMs()
+	hub.reportHits[id] = []int64{nowMs()}
+	hub.mu.Unlock()
+
+	hub.DropDevice(id)
+
+	hub.mu.RLock()
+	_, measuringOK := hub.measuring[id]
+	_, freshOK := hub.freshLast[id]
+	_, hitsOK := hub.reportHits[id]
+	hub.mu.RUnlock()
+	if measuringOK || freshOK || hitsOK {
+		t.Fatalf("DropDevice 未清理残留状态: measuring=%v fresh=%v hits=%v", measuringOK, freshOK, hitsOK)
+	}
+}
