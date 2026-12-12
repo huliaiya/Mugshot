@@ -70,7 +70,8 @@ object Updater {
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
                 val name = a.optString("name", "")
-                if (name.endsWith(".apk")) {
+                // 只取上报端 APK：Mugshot-<版本>-release.apk，排除 Manager 端与其他 .apk 资产
+                if (name.endsWith(".apk") && name.startsWith("Mugshot-") && !name.startsWith("Mugshot-Manager")) {
                     apkUrl = a.optString("browser_download_url", "")
                     break
                 }
@@ -86,7 +87,7 @@ object Updater {
         noRedirect.newCall(req).execute().use { resp ->
             val loc = resp.header("Location") ?: throw RuntimeException("no redirect")
             val tag = loc.trimEnd('/').substringAfterLast('/')
-            val apkUrl = "https://github.com/$repo/releases/download/$tag/Mugshot-$tag.apk"
+            val apkUrl = "https://github.com/$repo/releases/download/$tag/Mugshot-$tag-release.apk"
             return ReleaseInfo(tag, "", apkUrl)
         }
     }

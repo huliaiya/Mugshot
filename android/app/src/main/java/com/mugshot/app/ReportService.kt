@@ -28,7 +28,7 @@ import com.mugshot.app.watch.WatchManager
  * 超时会被系统停止，典型表现是"滑到后台一段时间就断开"；specialUse 无此配额。
  * 另外三重保活：
  *  - START_STICKY + onTaskRemoved 重新拉起
- *  - 每 15 分钟看门狗闹钟（WatchdogReceiver）检查服务存活
+ *  - 每 30 分钟看门狗闹钟（WatchdogReceiver）检查服务存活
  *  - Shizuku 已授权时应用 Doze 白名单 / 待机桶 active / 后台运行放行
  * 服务被停后仍有 WorkManager HTTP 兜底上报（ReportWorker → POST /api/v1/report）。
  */

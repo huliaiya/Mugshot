@@ -138,9 +138,9 @@ object LspStatus {
         var version = ""
         for ((pkg, label) in MANAGERS) {
             try {
-                ctx.packageManager.getPackageInfo(pkg, 0)
+                val info = ctx.packageManager.getPackageInfo(pkg, 0)
                 name = label
-                version = ctx.packageManager.getPackageInfo(pkg, 0).versionName ?: ""
+                version = info.versionName ?: ""
                 break
             } catch (_: Throwable) {
             }
