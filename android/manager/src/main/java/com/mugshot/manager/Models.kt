@@ -17,6 +17,8 @@ data class DeviceItem(
     val foregroundApp: String,
     val heartRate: Int,
     val steps: Int,
+    val watchConnected: Boolean,
+    val watchName: String,
 ) {
     companion object {
         fun from(o: JSONObject): DeviceItem {
@@ -36,6 +38,8 @@ data class DeviceItem(
                 foregroundApp = payload?.optString("foreground_app") ?: "",
                 heartRate = watch?.optInt("heart_rate", 0) ?: 0,
                 steps = watch?.optInt("steps", 0) ?: 0,
+                watchConnected = watch != null && watch.optBoolean("connected"),
+                watchName = watch?.optString("name") ?: "",
             )
         }
     }

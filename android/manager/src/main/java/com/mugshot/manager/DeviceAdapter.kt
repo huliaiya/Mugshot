@@ -49,9 +49,15 @@ class DeviceAdapter(
         sb.append(if (d.screenOn) "  亮屏" else "  息屏")
         h.line1.text = sb.toString()
 
-        // 第二行：前台应用 / 心率 / 步数
+        // 第二行：前台应用 / 手表 / 心率 / 步数
         val sb2 = StringBuilder()
         if (d.foregroundApp.isNotBlank()) sb2.append("前台：${d.foregroundApp}")
+        if (d.watchConnected) {
+            val wn = d.watchName.ifBlank { "已连接" }
+            sb2.append("  手表 $wn")
+        } else {
+            sb2.append("  手表未绑定")
+        }
         if (d.heartRate > 0) sb2.append("  心率 ${d.heartRate}")
         if (d.steps > 0) sb2.append("  步数 ${d.steps}")
         h.line2.text = sb2.toString().ifBlank { "暂无上报数据" }

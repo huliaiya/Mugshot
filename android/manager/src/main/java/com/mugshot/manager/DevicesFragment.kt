@@ -96,26 +96,32 @@ class DevicesFragment : Fragment() {
     }
 
     private fun showActions(d: DeviceItem) {
-        val options = arrayOf(
-            "测心率",
-            "测血压",
-            "测血氧",
-            "从列表移除（保留历史）",
-            "彻底删除",
-        )
-        AlertDialog.Builder(requireContext())
-            .setTitle(d.name)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> doMeasure(d, "heart_rate", "心率")
-                    1 -> doMeasure(d, "blood_pressure", "血压")
-                    2 -> doMeasure(d, "spo2", "血氧")
-                    3 -> doAction(d, "hide")
-                    4 -> confirmDelete(d)
-                }
+        // 仅在手表已连接时提供心率/血压/血氧测量；未绑定/未连接手表不展示测量入口
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<String>()
+        if (d.watchConnected) {
+            items.addAll(listOf("测心率", "测血压", "测血氧"))
+            actions.addAll(listOf("heart_rate", "blood_pressure", "spo2"))
+        }
+        items.add("从列表移除（保留历史）")
+        actions.add("hide")
+        items.add("彻底删除")
+        actions.add("delete")
+
+        val builder = AlertDialog.Builder(requireContext()).setTitle(d.name)
+        if (!d.watchConnected) {
+            builder.setMessage("未连接手表，心率 / 血压 / 血氧测量不可用。")
+        }
+        builder.setItems(items.toTypedArray()) { _, which ->
+            when (val act = actions[which]) {
+                "heart_rate" -> doMeasure(d, act, "心率")
+                "blood_pressure" -> doMeasure(d, act, "血压")
+                "spo2" -> doMeasure(d, act, "血氧")
+                "hide" -> doAction(d, act)
+                "delete" -> confirmDelete(d)
             }
-            .setNegativeButton("取消", null)
-            .show()
+        }
+        builder.setNegativeButton("取消", null).show()
     }
 
     // ---- 手表测量 ----

@@ -56,6 +56,11 @@ type deviceRow struct {
 	LastReportAt int64  `json:"last_report_at"`
 	ReportCount  int64  `json:"report_count"`
 	Hidden       bool   `json:"hidden"`
+	LastReport   struct {
+		Payload struct {
+			Watch measureWatch `json:"watch"`
+		} `json:"payload"`
+	} `json:"last_report"`
 }
 
 type devicesResp struct {
@@ -1449,6 +1454,15 @@ func (u *ui) deviceRowWidget(r deviceRow) fyne.CanvasObject {
 		name += "（" + r.Model + "）"
 	}
 	info := fmt.Sprintf("%s · 最近上报 %s · 累计 %d 次", name, relTime(r.LastReportAt), r.ReportCount)
+	if watch := r.LastReport.Payload.Watch; watch.Connected {
+		wn := watch.Name
+		if wn == "" {
+			wn = "已连接"
+		}
+		info += " · 手表 " + wn
+	} else {
+		info += " · 手表未绑定"
+	}
 	if r.Hidden {
 		info += " · 已从列表移除"
 	}
@@ -1465,6 +1479,12 @@ func (u *ui) deviceRowWidget(r deviceRow) fyne.CanvasObject {
 	hr := widget.NewButton("心率", func() { u.measureDevice(r, "heart_rate", "心率") })
 	bp := widget.NewButton("血压", func() { u.measureDevice(r, "blood_pressure", "血压") })
 	spo := widget.NewButton("血氧", func() { u.measureDevice(r, "spo2", "血氧") })
+	// 未绑定/未连接手表时禁用心率/血压/血氧测量
+	if !r.LastReport.Payload.Watch.Connected {
+		hr.Disable()
+		bp.Disable()
+		spo.Disable()
+	}
 	remove := widget.NewButton("移除", func() { u.confirmDeviceAction(r, "hide") })
 	del := widget.NewButton("删除", func() { u.confirmDeviceAction(r, "delete") })
 	ops := container.NewHBox(hr, bp, spo, remove, del)
