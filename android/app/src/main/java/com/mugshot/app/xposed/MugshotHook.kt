@@ -255,6 +255,25 @@ class MugshotHook : IXposedHookLoadPackage {
         } catch (t: Throwable) {
             XposedBridge.log("$TAG Hook 设置 onCreate 失败：${t.message}")
         }
+
+        // onCreate 只跑一次，而设置主页在从子页面（WLAN、蓝牙…）返回时通常只走
+        // onResume、Fragment 内容会重建，之前注入的行会跟着旧视图一起消失。
+        // 这里在 onResume 后复查一次：没有就补挂，有就不动（attachEntryCard 自带去重）。
+        val resumeCallback = object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val activity = param.thisObject as? Activity ?: return
+                if (!isSettings(activity.packageName)) return
+                if (!activity.isTaskRoot) return
+                val decor = activity.window?.decorView as? ViewGroup ?: return
+                if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
+                decor.post { attachEntryCard(activity, decor) }
+            }
+        }
+        try {
+            XposedBridge.hookAllMethods(activityClass, "onResume", resumeCallback)
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG Hook 设置 onResume 失败：${t.message}")
+        }
     }
 
     /**
