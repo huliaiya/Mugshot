@@ -273,6 +273,8 @@ class MugshotHook : IXposedHookLoadPackage {
             val card = row?.parent as? ViewGroup
             val host = card?.parent as? ViewGroup
             val simple = { v: ViewGroup? -> v?.javaClass?.name?.substringAfterLast('.') ?: "?" }
+            // 完整回溯链一次性记录，后续分支不覆盖，便于真机定位真实容器结构
+            entryHierarchy = "host=${simple(host)}>card=${simple(card)}>row=${simple(row)}"
             XposedBridge.log(
                 "$TAG 锚点层级 anchor=${simple(anchor as? ViewGroup)} row=${simple(row)} " +
                     "card=${simple(card)} host=${simple(host)}"
@@ -286,7 +288,6 @@ class MugshotHook : IXposedHookLoadPackage {
                         val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
                         host.addView(entry, cardIdx + 1)
                         inserted = true
-                        entryHierarchy = "host=${simple(host)}>card=${simple(card)}>row=${simple(row)}"
                         XposedBridge.log("$TAG 入口卡片已插入 host 第 ${cardIdx + 1} 位")
                     } catch (t: Throwable) {
                         XposedBridge.log("$TAG 插入 host 失败：${t.message}")
@@ -301,7 +302,6 @@ class MugshotHook : IXposedHookLoadPackage {
                     val entry = buildEntryCard(activity, row.background?.constantState?.newDrawable())
                     card.addView(entry, idx + 1)
                     inserted = true
-                    entryHierarchy = "card=${simple(card)}>row=${simple(row)}"
                     XposedBridge.log("$TAG 入口行已插入卡片内第 ${idx + 1} 位")
                 }
             }
