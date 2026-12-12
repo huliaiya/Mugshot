@@ -370,7 +370,7 @@ class MugshotHook : IXposedHookLoadPackage {
         // 中：标题 + 副标题
         val texts = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val title = TextView(ctx).apply {
             text = "Mugshot"
@@ -393,7 +393,10 @@ class MugshotHook : IXposedHookLoadPackage {
             setTextColor(0xFFB0B0B0.toInt())
             textSize = 22f
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
                 marginStart = dp(10)
             }
         }
