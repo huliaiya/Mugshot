@@ -266,15 +266,25 @@ class MugshotHook : IXposedHookLoadPackage {
             val row = anchor.parent as? ViewGroup
             val card = row?.parent as? ViewGroup
             val host = card?.parent as? ViewGroup
+            XposedBridge.log(
+                "$TAG 锚点层级 anchor=${anchor.javaClass.name} " +
+                    "row=${row?.javaClass?.name}(n=${row?.childCount}) " +
+                    "card=${card?.javaClass?.name}(n=${card?.childCount}) " +
+                    "host=${host?.javaClass?.name}(n=${host?.childCount})"
+            )
 
-            // 优先：回到卡片列表层，把入口作為独立卡片插到「我的设备」所在卡片之后
-            if (row != null && card != null && host != null && isLinearLayoutHost(host)) {
+            // 优先：回到卡片列表层，把入口作为独立卡片插到「我的设备」所在卡片之后
+            if (card != null && host != null && host !== card) {
                 val cardIdx = host.indexOfChild(card)
                 if (cardIdx >= 0) {
-                    val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
-                    host.addView(entry, cardIdx + 1)
-                    inserted = true
-                    XposedBridge.log("$TAG 入口卡片已独立插到『$ANCHOR_TEXT』卡片之后")
+                    try {
+                        val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
+                        host.addView(entry, cardIdx + 1)
+                        inserted = true
+                        XposedBridge.log("$TAG 入口卡片已插入 host 第 ${cardIdx + 1} 位")
+                    } catch (t: Throwable) {
+                        XposedBridge.log("$TAG 插入 host 失败：${t.message}")
+                    }
                 }
             }
 
@@ -285,7 +295,7 @@ class MugshotHook : IXposedHookLoadPackage {
                     val entry = buildEntryCard(activity, row.background?.constantState?.newDrawable())
                     card.addView(entry, idx + 1)
                     inserted = true
-                    XposedBridge.log("$TAG 入口行已插到『$ANCHOR_TEXT』之后")
+                    XposedBridge.log("$TAG 入口行已插入卡片内第 ${idx + 1} 位")
                 }
             }
         }
@@ -345,7 +355,7 @@ class MugshotHook : IXposedHookLoadPackage {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
             background = bg ?: GradientDrawable().apply {
-                setColor(0xFFF5F6F8.toInt())
+                setColor(0xFFFAFAFA.toInt())
                 cornerRadius = dp(14).toFloat()
             }
             layoutParams = ViewGroup.MarginLayoutParams(
