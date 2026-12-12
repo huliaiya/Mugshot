@@ -33,9 +33,6 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-//go:embed icon.svg
-var iconSVG []byte
-
 //go:embed icon.png
 var iconPNG []byte
 
@@ -408,8 +405,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, msg)
 		os.Exit(1)
 	}
-	a := app.NewWithID("com.mugshot.server")
-	a.SetIcon(fyne.NewStaticResource("mugshot.svg", iconSVG))
+	// 元信息：Name 供托盘标题/关于页展示，ID 与安装包 desktop 文件基名一致。
+	app.SetMetadata(fyne.AppMetadata{ID: "mugshot-gui", Name: "Mugshot 服务端"})
+	// AppID 与安装包的 mugshot-gui.desktop 基名保持一致：系统通知/任务栏按
+	// AppID 匹配 desktop 文件，才能显示正确的应用名（而不是裸 AppID 字符串）。
+	a := app.NewWithID("mugshot-gui")
+	// 通知图标走 Fyne 缓存到 ~/.cache/fyne/<id>/icon.png 的 PNG 文件；这里必须给
+	// 真 PNG 资源，否则会把 SVG 字节写成 .png，通知服务解码失败、图标显示空白。
+	a.SetIcon(fyne.NewStaticResource("mugshot.png", iconPNG))
 
 	u := &ui{quit: make(chan struct{})}
 	if c, ok := loadConf(); ok {
