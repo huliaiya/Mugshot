@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -55,6 +56,8 @@ class MugshotHook : IXposedHookLoadPackage {
         private const val TAG = "[Mugshot]"
 
         private const val ENTRY_TAG = "mugshot_entry_card"
+        // 入口行默认插到这一行设置项之后；不同 ROM/语言找不到时退到列表顶部。
+        private const val ANCHOR_TEXT = "我的设备"
         private const val ENTRY_PROP_ACTIVE = "persist.mugshot.entry.active"
         private const val ENTRY_PROP_TIME = "persist.mugshot.entry.time"
 
@@ -250,34 +253,64 @@ class MugshotHook : IXposedHookLoadPackage {
         }
     }
 
-    /** 把入口卡片挂到设置主页最顶部；单容器/列表宿主改走顶层悬浮，避免挂错层级或被回收覆盖。 */
+    /**
+     * 把入口行插入设置主页：优先排在「我的设备」行之后（与其它设置项同一列表层级），
+     * 找不到锚点时退到内容列表顶部。
+     */
     private fun attachEntryCard(activity: Activity, decor: ViewGroup) {
         if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
-        val card = buildEntryCard(activity)
 
-        val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
-        // 内容根布局：content 下第一个 ViewGroup；找不到就用 content 本身
-        var root: ViewGroup? = null
-        for (i in 0 until content.childCount) {
-            val c = content.getChildAt(i)
-            if (c is ViewGroup) { root = c; break }
+        // 1) 锚点定位：找到“我的设备”标题所在行，插到它后面
+        val anchor = findTextView(decor, ANCHOR_TEXT)
+        var rowBg: Drawable? = null
+        var inserted = false
+        if (anchor != null) {
+            val row = anchor.parent as? ViewGroup
+            val group = row?.parent as? ViewGroup
+            if (row != null && group != null) {
+                rowBg = row.background?.constantState?.newDrawable()
+                val idx = group.indexOfChild(row)
+                if (idx >= 0) {
+                    val card = buildEntryCard(activity, rowBg)
+                    group.addView(card, idx + 1)
+                    inserted = true
+                    XposedBridge.log("$TAG 入口行已插到『$ANCHOR_TEXT』之后")
+                }
+            }
         }
-        val host = root ?: content
 
-        if (isLinearLayoutHost(host)) {
-            // 线性/约束布局可以把卡片作为第一个子 View 排在最前；其余单容器
-            // （SwipeRefreshLayout / CoordinatorLayout / FrameLayout / 列表等）
-            // 只挂顶层悬浮 banner，避免往单 child 容器里塞第二个 View 或被 adapter 回收。
-            host.addView(card, 0)
-            XposedBridge.log("$TAG 入口已插入 ${host.javaClass.simpleName} 顶部")
-        } else {
-            content.addView(card, content.childCount)
-            XposedBridge.log("$TAG 宿主为 ${host.javaClass.simpleName}，入口以悬浮 banner 置顶")
+        // 2) 兜底：锚点缺失时挂到内容宿主顶部
+        if (!inserted) {
+            val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
+            var root: ViewGroup? = null
+            for (i in 0 until content.childCount) {
+                val c = content.getChildAt(i)
+                if (c is ViewGroup) { root = c; break }
+            }
+            val host = root ?: content
+            val card = buildEntryCard(activity, rowBg)
+            if (isLinearLayoutHost(host)) {
+                host.addView(card, 0)
+            } else {
+                content.addView(card, content.childCount)
+            }
+            XposedBridge.log("$TAG 未找到『$ANCHOR_TEXT』锚点，入口退到内容宿主顶部")
         }
         publishEntryStatus()
     }
 
-    /** 可线性排列多个子 View 的宿主：卡片才能作为第一个子 View 插入置顶。 */
+    /** 递归在视图树里查找文本精确匹配的 TextView。 */
+    private fun findTextView(root: View, text: String): TextView? {
+        if (root is TextView && root.text?.toString() == text) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findTextView(root.getChildAt(i), text)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 可线性排列多个子 View 的宿主：兜底插入时才需要判断。 */
     private fun isLinearLayoutHost(v: ViewGroup): Boolean {
         val name = v.javaClass.name
         return name.contains("LinearLayout") ||
@@ -286,59 +319,88 @@ class MugshotHook : IXposedHookLoadPackage {
             name.contains("FlexboxLayout")
     }
 
-    private fun buildEntryCard(activity: Activity): View {
+    /**
+     * 构造与系统设置项一致的白色卡片行：左图标 + 标题/副标题 + 右箭头，整行可点。
+     * bg 复用量到的锚点行背景，深浅色自动跟随；拿不到时用默认浅灰圆角。
+     */
+    private fun buildEntryCard(activity: Activity, bg: Drawable?): View {
         val ctx: Context = activity
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
         val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             tag = ENTRY_TAG
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                setColor(0xFF1F6FEB.toInt())
-                cornerRadius = dp(12).toFloat()
+            background = bg ?: GradientDrawable().apply {
+                setColor(0xFFF5F6F8.toInt())
+                cornerRadius = dp(14).toFloat()
             }
-            elevation = dp(4).toFloat()
             layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.MarginLayoutParams.MATCH_PARENT,
                 ViewGroup.MarginLayoutParams.WRAP_CONTENT,
             ).apply {
                 leftMargin = dp(12)
                 rightMargin = dp(12)
-                topMargin = dp(8)
+                topMargin = dp(3)
+                bottomMargin = dp(3)
+            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { launchMugshot(ctx) }
+        }
+
+        // 左：圆角蓝底图标（首字母 M，避免跨进程取自身 APK 资源）
+        val icon = TextView(ctx).apply {
+            text = "M"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(0xFF1F6FEB.toInt())
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginEnd = dp(14)
             }
         }
 
+        // 中：标题 + 副标题
+        val texts = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
         val title = TextView(ctx).apply {
             text = "Mugshot"
-            setTextColor(Color.WHITE)
+            setTextColor(0xFF1A1A1A.toInt())
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
         }
         val desc = TextView(ctx).apply {
-            text = "设备状态远程上报 · 点击打开 Mugshot"
-            setTextColor(0xCCFFFFFF.toInt())
+            text = "设备状态远程上报"
+            setTextColor(0xFF8A8A8A.toInt())
             textSize = 13f
-            setPadding(0, dp(4), 0, dp(10))
+            setPadding(0, dp(3), 0, 0)
         }
-        val btn = TextView(ctx).apply {
-            text = "打开 Mugshot"
-            setTextColor(Color.WHITE)
-            textSize = 14f
+        texts.addView(title)
+        texts.addView(desc)
+
+        // 右：箭头
+        val arrow = TextView(ctx).apply {
+            text = "›"
+            setTextColor(0xFFB0B0B0.toInt())
+            textSize = 22f
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = GradientDrawable().apply {
-                setColor(0x33FFFFFF)
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), 0x66FFFFFF.toInt())
+            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                marginStart = dp(10)
             }
-            setOnClickListener { launchMugshot(ctx) }
         }
 
-        root.addView(title)
-        root.addView(desc)
-        root.addView(btn)
+        root.addView(icon)
+        root.addView(texts)
+        root.addView(arrow)
         return root
     }
 
