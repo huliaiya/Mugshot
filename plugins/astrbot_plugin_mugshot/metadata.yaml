@@ -1,6 +1,6 @@
 name: astrbot_plugin_mugshot
 author: huliaiya
-version: "1.2.42"
+version: "1.2.46"
 desc: |
   设备状态远程查看（Android 设备使用状态卡片）。
 
