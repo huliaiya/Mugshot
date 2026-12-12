@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -259,73 +258,189 @@ class MugshotHook : IXposedHookLoadPackage {
     }
 
     /**
-     * 把入口作为独立卡片插到「我的设备」卡片之后；宿主层级不明时退回卡片内该行之后，
-     * 仍找不到锚点则退到内容列表顶部。
+     * 把入口作为「我的设备」下面的一整行挂上去。
+     *
+     * 设置页的卡片内部层级各 ROM 差异很大（行内还有文字容器、图标槽），
+     * 直接取 anchor.parent 很容易把入口塞进文字容器里变成横排。这里改为：
+     *   1. 从锚点向上找「整行」= 父容器垂直排列、且该子项占满父宽的行；
+     *   2. 在该行之后插入一整行入口；
+     *   3. 等一帧布局，用屏幕纵向区间校验入口是否和锚点落在同一行，
+     *      重叠就说明层级选错，移除后向上再回溯一层重试。
+     * 锚点还没渲染出来时按帧重试，避免过早兜底到列表顶部。
      */
-    private fun attachEntryCard(activity: Activity, decor: ViewGroup) {
+    private fun attachEntryCard(activity: Activity, decor: ViewGroup, attempt: Int = 0) {
         if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
 
         val anchor = findTextView(decor, ANCHOR_TEXT)
-        var inserted = false
-        entryHierarchy = ""
-        if (anchor != null) {
-            val row = anchor.parent as? ViewGroup
-            val card = row?.parent as? ViewGroup
-            val host = card?.parent as? ViewGroup
-            val simple = { v: ViewGroup? -> v?.javaClass?.name?.substringAfterLast('.') ?: "?" }
-            // 完整回溯链一次性记录，后续分支不覆盖，便于真机定位真实容器结构
-            entryHierarchy = "host=${simple(host)}>card=${simple(card)}>row=${simple(row)}"
-            XposedBridge.log(
-                "$TAG 锚点层级 anchor=${simple(anchor as? ViewGroup)} row=${simple(row)} " +
-                    "card=${simple(card)} host=${simple(host)}"
+        if (anchor == null) {
+            // 设置主页的 Fragment 内容通常比 onCreate 晚一两帧，短重试后再兜底
+            if (attempt < 6) {
+                decor.postDelayed({ attachEntryCard(activity, decor, attempt + 1) }, 400)
+                return
+            }
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
+        }
+        insertAfterRow(activity, decor, anchor, 0)
+    }
+
+    /**
+     * 在 [start] 所在整行的下一行插入入口；布局后若与锚点同一水平带则上溯一层重试。
+     */
+    private fun insertAfterRow(activity: Activity, decor: ViewGroup, start: View, depth: Int) {
+        if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
+        if (depth > 5) {
+            XposedBridge.log("$TAG 上溯 $depth 层仍不合适，改为挂到内容宿主顶部")
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
+        }
+
+        // 找「整行」：优先取可点击的设置项整行（行内的文字/图标子容器一般不可点击），
+        // 其次退化为「父容器垂直排列且子项占满父宽」的层级。
+        var node: View = start
+        var parent = node.parent as? ViewGroup
+        var clickableRow: View? = null
+        var clickableParent: ViewGroup? = null
+        run {
+            var n: View = start
+            var p = n.parent as? ViewGroup
+            while (p != null) {
+                val vertical = (p as? LinearLayout)?.orientation == LinearLayout.VERTICAL
+                if (n.isClickable && vertical && p.width > 0 && n.width >= p.width * 0.6f) {
+                    clickableRow = n
+                    clickableParent = p
+                    break
+                }
+                n = p
+                p = p.parent as? ViewGroup
+            }
+        }
+        val rowView = clickableRow
+        val rowParent = clickableParent
+        if (rowView != null && rowParent != null) {
+            node = rowView
+            parent = rowParent
+        } else {
+            while (parent != null) {
+                val vertical = (parent as? LinearLayout)?.orientation == LinearLayout.VERTICAL
+                val wide = parent.width > 0 && node.width >= parent.width * 0.7f
+                if (vertical && wide) break
+                node = parent
+                parent = parent.parent as? ViewGroup
+            }
+        }
+        if (parent == null) {
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
+        }
+
+        val idx = parent.indexOfChild(node)
+        if (idx < 0) {
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
+        }
+
+        val host = parent
+        val anchor = start
+        val entry = buildEntryRow(activity)
+        val lp: ViewGroup.LayoutParams = if (host is LinearLayout) {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             )
-
-            // 优先：回到卡片列表层，把入口作为独立卡片插到「我的设备」所在卡片之后
-            if (card != null && host != null && host !== card) {
-                val cardIdx = host.indexOfChild(card)
-                if (cardIdx >= 0) {
-                    try {
-                        val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
-                        host.addView(entry, cardIdx + 1)
-                        inserted = true
-                        XposedBridge.log("$TAG 入口卡片已插入 host 第 ${cardIdx + 1} 位")
-                    } catch (t: Throwable) {
-                        XposedBridge.log("$TAG 插入 host 失败：${t.message}")
-                    }
-                }
-            }
-
-            // 次选：宿主层级无法识别时，退回卡片内部该行之后
-            if (!inserted && row != null && card != null) {
-                val idx = card.indexOfChild(row)
-                if (idx >= 0) {
-                    val entry = buildEntryCard(activity, row.background?.constantState?.newDrawable())
-                    card.addView(entry, idx + 1)
-                    inserted = true
-                    XposedBridge.log("$TAG 入口行已插入卡片内第 ${idx + 1} 位")
-                }
-            }
+        } else {
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        try {
+            host.addView(entry, idx + 1, lp)
+        } catch (t: Throwable) {
+            XposedBridge.log("$TAG 插入入口行失败：${t.message}")
+            fallbackEntryAtTop(activity, decor)
+            publishEntryStatus()
+            return
         }
 
-        // 兜底：锚点缺失时挂到内容宿主顶部
-        if (!inserted) {
-            val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
-            var root: ViewGroup? = null
-            for (i in 0 until content.childCount) {
-                val c = content.getChildAt(i)
-                if (c is ViewGroup) { root = c; break }
+        entryHierarchy = "row=${node.javaClass.simpleName}@${host.javaClass.simpleName}"
+        XposedBridge.log("$TAG 入口行插入 ${entryHierarchy} 第 ${idx + 1} 位")
+
+        // 布局完成后校验：既要占满整行宽度，也不能和「我的设备」落在同一水平行；
+        // 任一不满足都说明层级选错（塞进了行内文字容器或成了横排），上溯一层重来。
+        afterNextLayout(host) {
+            val v = decor.findViewWithTag<View>(ENTRY_TAG) ?: return@afterNextLayout
+            val wideEnough = decor.width <= 0 || v.width >= decor.width * 0.7f
+            if (wideEnough && !sameHorizontalBand(anchor, v)) {
+                XposedBridge.log("$TAG 入口行位置校验通过（${entryHierarchy}，宽 ${v.width}px）")
+                publishEntryStatus()
+                return@afterNextLayout
             }
-            val host = root ?: content
-            val entry = buildEntryCard(activity, null)
-            if (isLinearLayoutHost(host)) {
-                host.addView(entry, 0)
-            } else {
-                content.addView(entry, content.childCount)
-            }
-            entryHierarchy = "fallback"
-            XposedBridge.log("$TAG 未找到『$ANCHOR_TEXT』锚点，入口退到内容宿主顶部")
+            (v.parent as? ViewGroup)?.removeView(v)
+            XposedBridge.log(
+                "$TAG 入口行校验未通过（宽 ${v.width}px / 同屏宽 ${decor.width}px，" +
+                    "同行=${sameHorizontalBand(anchor, v)}），上溯一层重试"
+            )
+            insertAfterRow(activity, decor, host, depth + 1)
         }
-        publishEntryStatus()
+    }
+
+    /** 两视图在屏幕上是否处于同一水平带（纵向区间相交即为同一行）。 */
+    private fun sameHorizontalBand(a: View, b: View): Boolean {
+        if (a.width <= 0 || b.width <= 0 || a.height <= 0 || b.height <= 0) return false
+        val pa = IntArray(2)
+        val pb = IntArray(2)
+        a.getLocationOnScreen(pa)
+        b.getLocationOnScreen(pb)
+        val aTop = pa[1]
+        val aBottom = aTop + a.height
+        val bTop = pb[1]
+        val bBottom = bTop + b.height
+        return bTop < aBottom - 2 && bBottom > aTop + 2
+    }
+
+    /** 等下一次全局布局完成后执行（addView 当帧尺寸还是 0，必须等布局）。 */
+    private fun afterNextLayout(v: View, action: () -> Unit) {
+        val vto = v.viewTreeObserver
+        if (!vto.isAlive) {
+            v.post(action)
+            return
+        }
+        vto.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (vto.isAlive) vto.removeOnGlobalLayoutListener(this)
+                action()
+            }
+        })
+        v.requestLayout()
+    }
+
+    /** 锚点缺失时的兜底：挂到内容宿主顶部。 */
+    private fun fallbackEntryAtTop(activity: Activity, decor: ViewGroup) {
+        if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
+        val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
+        var root: ViewGroup? = null
+        for (i in 0 until content.childCount) {
+            val c = content.getChildAt(i)
+            if (c is ViewGroup) { root = c; break }
+        }
+        val host = root ?: content
+        val entry = buildEntryRow(activity)
+        val fullWidth = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        if (isLinearLayoutHost(host)) {
+            host.addView(entry, 0, fullWidth)
+        } else {
+            content.addView(entry, content.childCount, fullWidth)
+        }
+        entryHierarchy = "fallback"
+        XposedBridge.log("$TAG 未找到『$ANCHOR_TEXT』锚点，入口退到内容宿主顶部")
     }
 
     /** 递归在视图树里查找文本精确匹配的 TextView。 */
@@ -349,10 +464,10 @@ class MugshotHook : IXposedHookLoadPackage {
     }
 
     /**
-     * 构造与系统设置项一致的白色卡片行：左图标 + 标题/副标题 + 右箭头，整行可点。
-     * bg 复用量到的锚点行背景，深浅色自动跟随；拿不到时用默认浅灰圆角。
+     * 构造与系统设置行一致的整行入口：左图标 + 标题/副标题 + 右箭头，整行可点。
+     * 不设背景、不加外边距：插在卡片内容里时与「我的设备」那行同缩进，视觉上就是它下面的一行。
      */
-    private fun buildEntryCard(activity: Activity, bg: Drawable?): View {
+    private fun buildEntryRow(activity: Activity): View {
         val ctx: Context = activity
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
@@ -361,20 +476,8 @@ class MugshotHook : IXposedHookLoadPackage {
             orientation = LinearLayout.HORIZONTAL
             tag = ENTRY_TAG
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = bg ?: GradientDrawable().apply {
-                setColor(0xFFFAFAFA.toInt())
-                cornerRadius = dp(14).toFloat()
-            }
-            layoutParams = ViewGroup.MarginLayoutParams(
-                ViewGroup.MarginLayoutParams.MATCH_PARENT,
-                ViewGroup.MarginLayoutParams.WRAP_CONTENT,
-            ).apply {
-                leftMargin = dp(12)
-                rightMargin = dp(12)
-                topMargin = dp(10)
-                bottomMargin = dp(2)
-            }
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(56)
             isClickable = true
             isFocusable = true
             setOnClickListener { launchMugshot(ctx) }
