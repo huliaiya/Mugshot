@@ -1,0 +1,99 @@
+# Mugshot Windows 构建（独立工作流，不与 Linux 构建耦合）
+# - push 到 master/main：构建并刷新滚动预发布 dev 的 Windows 包（amd64 含 GUI，arm64 仅服务端）
+# - push tag v* 时：构建并附加到对应 GitHub Release
+# - Windows 交叉编译在 Ubuntu runner 上用 mingw-w64 工具链完成
+name: build-windows
+
+on:
+  push:
+    branches: [master, main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    # Windows 10+（64 位）：amd64 提供服务端 + 图形面板；arm64 仅服务端（GUI 需 arm64 mingw 工具链）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Determine version
+        id: ver
+        run: |
+          echo "version=${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "release_tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_tag=0.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build server (windows/amd64, windows/arm64)
+        working-directory: server
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../dist-win/amd64 ../dist-win/arm64
+          for arch in amd64 arm64; do
+            GOOS=windows GOARCH=${arch} go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.version=${{ steps.ver.outputs.version }} -X main.commit=${{ steps.ver.outputs.version }}" \
+              -o "../dist-win/${arch}/mugshot-server.exe" .
+          done
+
+      - name: Build GUI (windows/amd64)
+        working-directory: server
+        env:
+          CGO_ENABLED: "1"
+          GOOS: windows
+          GOARCH: amd64
+          CC: x86_64-w64-mingw32-gcc
+        run: go build -trimpath -buildvcs=false -ldflags "-s -w -H windowsgui" -o ../dist-win/amd64/mugshot-gui.exe ./cmd/mugshot-gui
+
+      - name: Package
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          cp server/windows/start-server.bat server/windows/start-gui.bat \
+             server/windows/install-autostart.ps1 server/windows/README-windows.txt dist-win/amd64/
+          cp server/windows/start-server.bat server/windows/install-autostart.ps1 \
+             server/windows/README-windows.txt dist-win/arm64/
+          (cd dist-win/amd64 && zip -qr "../../mugshot-windows-amd64_${V}.zip" .)
+          (cd dist-win/arm64 && zip -qr "../../mugshot-windows-arm64_${V}.zip" .)
+          ls -lh mugshot-windows-*.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mugshot-windows
+          path: mugshot-windows-*.zip
+
+      - name: Publish to dev / Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            # 正式 tag：原名附加到对应 Release
+            gh release upload "${GITHUB_REF_NAME}" mugshot-windows-*.zip --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            # dev 滚动预发布：固定文件名覆盖上传，避免堆积历史构建
+            cp "mugshot-windows-amd64_${V}.zip" mugshot-windows-amd64-dev.zip
+            cp "mugshot-windows-arm64_${V}.zip" mugshot-windows-arm64-dev.zip
+            gh release view dev --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+              gh release create dev --repo "$GITHUB_REPOSITORY" --prerelease \
+                --title "Mugshot 开发构建" \
+                --notes "Windows 10+ 包（amd64 含 GUI，arm64 仅服务端）由独立 build-windows 工作流构建；Linux/Android/Docker 产物见其他工作流。"
+            gh release upload dev mugshot-windows-*-dev.zip --clobber --repo "$GITHUB_REPOSITORY"
+          fi
