@@ -28,6 +28,10 @@ func newHTTPRuntime(handler http.Handler) *httpRuntime {
 		srv: &http.Server{
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
+			// 空闲保活连接上限：不设的话 Go 默认无限，异常客户端会长期占着连接；
+			// 写超时故意不设——/measure 最长要等 130 秒，由各 handler 自己控制
+			IdleTimeout: 120 * time.Second,
+			MaxHeaderBytes: 1 << 20,
 		},
 	}
 }

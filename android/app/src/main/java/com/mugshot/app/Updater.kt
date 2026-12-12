@@ -36,7 +36,13 @@ object Updater {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    data class ReleaseInfo(val tag: String, val notes: String, val apkUrl: String?)
+    data class ReleaseInfo(
+        val tag: String,
+        val notes: String,
+        val apkUrl: String?,
+        /** GitHub 给出的 APK SHA-256；备用源（重定向解析）拿不到时为 null */
+        val sha256: String? = null,
+    )
 
     /** 当前构建对应的发布版本号（tag 构建注入，dev 构建为 0.0.0），用于更新比较 */
     fun currentVersion(ctx: Context): String = BuildConfig.GIT_TAG
@@ -67,16 +73,21 @@ object Updater {
             val json = JSONObject(body)
             val assets = json.optJSONArray("assets") ?: JSONArray()
             var apkUrl: String? = null
+            var sha256: String? = null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
                 val name = a.optString("name", "")
                 // 只取上报端 APK：Mugshot-<版本>-release.apk，排除 Manager 端与其他 .apk 资产
                 if (name.endsWith(".apk") && name.startsWith("Mugshot-") && !name.startsWith("Mugshot-Manager")) {
                     apkUrl = a.optString("browser_download_url", "")
+                    // GitHub 新版 API 会带 digest（sha256:<hex>），有就下载后校验，
+                    // 防止镜像站吐旧包或被中间人替换
+                    val digest = a.optString("digest", "")
+                    if (digest.startsWith("sha256:")) sha256 = digest.removePrefix("sha256:")
                     break
                 }
             }
-            return ReleaseInfo(json.optString("tag_name", ""), json.optString("body", ""), apkUrl)
+            return ReleaseInfo(json.optString("tag_name", ""), json.optString("body", ""), apkUrl, sha256)
         }
     }
 
@@ -88,7 +99,7 @@ object Updater {
             val loc = resp.header("Location") ?: throw RuntimeException("no redirect")
             val tag = loc.trimEnd('/').substringAfterLast('/')
             val apkUrl = "https://github.com/$repo/releases/download/$tag/Mugshot-$tag-release.apk"
-            return ReleaseInfo(tag, "", apkUrl)
+            return ReleaseInfo(tag, "", apkUrl, null)
         }
     }
 
@@ -107,7 +118,7 @@ object Updater {
     }
 
     /** 下载 APK（.part 临时文件 + 校验 + 原子改名，重试 3 次），返回可安装的完整包 */
-    fun downloadApk(ctx: Context, url: String): File {
+    fun downloadApk(ctx: Context, url: String, sha256: String? = null): File {
         val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.cacheDir
         val file = File(dir, "mugshot-update.apk")
         val part = File(dir, "mugshot-update.apk.part")
@@ -118,6 +129,12 @@ object Updater {
                 if (part.length() <= 0L) throw RuntimeException("下载内容为空")
                 if (expected > 0L && part.length() != expected) {
                     throw RuntimeException("下载不完整（${part.length()}/${expected} 字节）")
+                }
+                if (!sha256.isNullOrBlank()) {
+                    val actual = sha256Of(part)
+                    if (!actual.equals(sha256, ignoreCase = true)) {
+                        throw RuntimeException("安装包 SHA-256 校验不通过（期望 ${sha256.take(12)}…，实际 ${actual.take(12)}…）")
+                    }
                 }
                 // 校验通过后原子替换，保证安装时拿到的永远是完整包
                 if (file.exists() && !file.delete()) throw RuntimeException("清理旧安装包失败")
@@ -135,6 +152,20 @@ object Updater {
             }
         }
         throw lastErr ?: RuntimeException("下载失败")
+    }
+
+    /** 计算文件 SHA-256（流式读取，避免把 10MB 的包整个读进内存） */
+    private fun sha256Of(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     private fun tryDownload(url: String, part: File): Long {

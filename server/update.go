@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +36,8 @@ type Asset struct {
 	Name               string `json:"name"`
 	Size               int64  `json:"size"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	// GitHub 新版 API 提供 digest（"sha256:<hex>"），用于下载后完整性校验
+	Digest string `json:"digest"`
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
@@ -195,7 +199,7 @@ func parseVersion(v string) ([3]int, bool) {
 }
 
 // pickAsset selects the release asset matching the current platform.
-func pickAsset(rel *Release) (name, url string, size int64) {
+func pickAsset(rel *Release) (name, url string, size int64, digest string) {
 	arch := "arm64"
 	if runtime.GOARCH == "amd64" {
 		arch = "amd64"
@@ -205,27 +209,27 @@ func pickAsset(rel *Release) (name, url string, size int64) {
 	for _, a := range rel.Assets {
 		if strings.HasPrefix(a.Name, "mugshot-server") && strings.Contains(a.Name, "linux_"+arch) &&
 			strings.HasSuffix(a.Name, ".tar.gz") {
-			return a.Name, a.BrowserDownloadURL, a.Size
+			return a.Name, a.BrowserDownloadURL, a.Size, a.Digest
 		}
 	}
 	// 其次是固定文件名的裸二进制
 	for _, a := range rel.Assets {
 		if strings.Contains(a.Name, "linux_"+arch) && !strings.HasSuffix(a.Name, ".tar.gz") &&
 			!strings.HasSuffix(a.Name, ".zip") && strings.HasPrefix(a.Name, "mugshot-server") {
-			return a.Name, a.BrowserDownloadURL, a.Size
+			return a.Name, a.BrowserDownloadURL, a.Size, a.Digest
 		}
 	}
 	// 最后是任意 tar.gz 包
 	for _, a := range rel.Assets {
 		if strings.Contains(a.Name, "linux_"+arch) && strings.HasSuffix(a.Name, ".tar.gz") {
-			return a.Name, a.BrowserDownloadURL, a.Size
+			return a.Name, a.BrowserDownloadURL, a.Size, a.Digest
 		}
 	}
 	// fallback: URL constructed without asset list (redirect source)
 	if rel.downloadURL != "" {
-		return rel.assetNames[0], rel.downloadURL, 0
+		return rel.assetNames[0], rel.downloadURL, 0, ""
 	}
-	return "", "", 0
+	return "", "", 0, ""
 }
 
 // verifyBinaryRelease 执行下载到的二进制 --version，确认它的发布版本就是期望的那一版。
@@ -263,7 +267,7 @@ func applyMirror(cfg *Config, url string) string {
 // replaces the running binary. The caller is expected to exit afterwards and
 // let systemd Restart=always bring the new version up.
 func SelfUpdate(cfg *Config, rel *Release) error {
-	name, url, size := pickAsset(rel)
+	name, url, size, digest := pickAsset(rel)
 	if url == "" {
 		return errors.New("该 Release 没有匹配当前平台的资产（需要 linux_arm64/linux_amd64）")
 	}
@@ -297,6 +301,17 @@ func SelfUpdate(cfg *Config, rel *Release) error {
 	if !strings.HasSuffix(name, ".tar.gz") && size > 0 && st.Size() != size {
 		osRemove(tmp)
 		return fmt.Errorf("下载大小 %d 与 Release 声明的 %d 不一致（镜像站可能返回了旧文件），已放弃更新", st.Size(), size)
+	}
+	// 完整性与来源校验：GitHub 给出 sha256 时先比对，镜像站缓存旧包/被投毒会在这里拦下。
+	// tar.gz 下载时不落原始压缩包（边下边解），无法按 digest 校验，由下面的
+	// --version 实测兜底。
+	if digest != "" && !strings.HasSuffix(name, ".tar.gz") {
+		want := strings.TrimPrefix(digest, "sha256:")
+		got, hashErr := sha256File(tmp)
+		if hashErr != nil || !strings.EqualFold(got, want) {
+			osRemove(tmp)
+			return fmt.Errorf("下载文件 SHA-256 校验不通过（期望 %s…，实际 %s…）", want[:min(12, len(want))], got)
+		}
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {
 		osRemove(tmp)
@@ -374,6 +389,19 @@ func downloadTarGzBinary(url, dest string) error {
 			return f.Close()
 		}
 	}
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func osRemove(path string) { _ = os.Remove(path) }

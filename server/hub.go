@@ -488,7 +488,9 @@ func (h *Hub) broadcast(event string, payload any, exclude *wsConn) {
 			sent++
 		}
 	}
-	if sent > 0 {
+	// device_update 每台设备每分钟都会产生一次，打日志会把有用的行全刷掉；
+	// 其余低频事件（上下线、移除）照常记录
+	if sent > 0 && event != "device_update" {
 		log.Printf("[ws] 已向 %d 个插件连接广播 %s", sent, event)
 	}
 }
@@ -636,6 +638,46 @@ func (h *Hub) RequestMeasure(deviceID, kind string, timeout time.Duration) (*Rep
 	}
 }
 
+// pruneGhostState 清理已不在存储里的设备残留的限流/冷却/测量标记，
+// 避免设备被移除或按保留策略过期后，这些 map 里的条目一直留着。
+func (h *Hub) pruneGhostState() {
+	h.mu.RLock()
+	ids := make([]string, 0, len(h.reportHits)+len(h.freshLast)+len(h.measuring))
+	for id := range h.reportHits {
+		ids = append(ids, id)
+	}
+	for id := range h.freshLast {
+		ids = append(ids, id)
+	}
+	for id := range h.measuring {
+		ids = append(ids, id)
+	}
+	h.mu.RUnlock()
+	if len(ids) == 0 {
+		return
+	}
+	// 先在锁外查存储，避免 hub 锁与 store 锁嵌套
+	gone := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if h.store.GetDeviceByID(id) == nil {
+			gone = append(gone, id)
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	h.mu.Lock()
+	for _, id := range gone {
+		if h.store.GetDeviceByID(id) == nil { // 双重检查：期间可能又上报复活
+			delete(h.reportHits, id)
+			delete(h.freshLast, id)
+			delete(h.measuring, id)
+		}
+	}
+	h.mu.Unlock()
+	log.Printf("[hub] 已清理 %d 台已移除设备的限流/冷却残留", len(gone))
+}
+
 // ---- helpers ----
 
 func (h *Hub) reply(conn *DeviceConn, msg *deviceMsg) {
@@ -746,6 +788,7 @@ func (h *Hub) HeartbeatLoop() {
 				}
 			}
 			h.mu.Unlock()
+			h.pruneGhostState()
 			online := h.OnlineCount()
 			onlineDevices.Store(int64(online))
 			log.Printf("[hub] 心跳 在线设备=%d 插件连接=%d 待处理按需请求=%d(清理陈旧=%d)",

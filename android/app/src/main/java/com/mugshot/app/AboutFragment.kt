@@ -73,7 +73,7 @@ class AboutFragment : Fragment() {
                         LogStore.log("update", "发现新版本 ${info.tag}，开始下载")
                         Toast.makeText(ctx, getString(R.string.update_downloading, info.tag), Toast.LENGTH_SHORT).show()
                         try {
-                            val apk = withContext(Dispatchers.IO) { Updater.downloadApk(ctx, apkUrl) }
+                            val apk = withContext(Dispatchers.IO) { Updater.downloadApk(ctx, apkUrl, info.sha256) }
                             val act = activity
                             if (act == null) {
                                 // 下载耗时较长，用户可能已离开界面：此时不能 requireActivity()（会崩）

@@ -58,6 +58,11 @@ class ReportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 Prefs.lastReportTs = System.currentTimeMillis()
                 LogStore.log("worker", "HTTP 兜底上报成功：" + StatusCollector.describe(applicationContext, snapshot))
                 Result.success()
+            } else if (code in 400..499) {
+                // 4xx 是配置/鉴权问题（Token 不匹配、服务端地址指错），重试只会
+                // 每 15 分钟白跑一次采集，等用户改好配置自然恢复
+                LogStore.log("worker", "HTTP 兜底上报被拒绝 HTTP $code（配置或令牌问题），本次不再重试")
+                Result.failure()
             } else {
                 LogStore.log("worker", "HTTP 兜底上报失败 HTTP $code，等待重试")
                 Result.retry()

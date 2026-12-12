@@ -54,6 +54,9 @@ ADDRESS_PATTERNS = (
 
 _templates: dict[str, str] = {}
 
+# 文转图服务的单次渲染上限：AstrBot 默认没有硬超时，远端卡住会让指令一直挂着不返回
+RENDER_TIMEOUT_SEC = 25
+
 # 让 AstrBot 跳过 Shiki 运行时注入的标记（模板里带上这个脚本 id 即不再注入）
 SHIKI_MARKER = '<script id="astrbot-t2i-shiki-runtime"></script>'
 
@@ -253,19 +256,23 @@ class MugshotPlugin(Star):
         data["server"] = plugin_footer()
         data["backdrop"] = backdrop.get_backdrop()
         kwargs = {"umo": umo} if umo else {}
-        image = await self.html_render(
-            load_template(tpl), redact_data(data), return_url=True, **kwargs
+        image = await asyncio.wait_for(
+            self.html_render(load_template(tpl), redact_data(data), return_url=True, **kwargs),
+            timeout=RENDER_TIMEOUT_SEC,
         )
         return image, redact_address(summary)
 
     async def _send(self, event, tpl, data, fallback, rows=None):
         started = time.monotonic()
         try:
-            image = await self.html_render(
-                load_template(tpl),
-                redact_data(data),
-                return_url=True,
-                umo=event.unified_msg_origin,
+            image = await asyncio.wait_for(
+                self.html_render(
+                    load_template(tpl),
+                    redact_data(data),
+                    return_url=True,
+                    umo=event.unified_msg_origin,
+                ),
+                timeout=RENDER_TIMEOUT_SEC,
             )
             logger.info(f"[Mugshot] 渲染 {tpl} 用时 {time.monotonic() - started:.1f}s")
             chain = [Comp.Image.fromURL(image) if image.startswith("http") else Comp.Image.fromFileSystem(image)]
