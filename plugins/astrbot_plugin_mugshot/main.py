@@ -1,7 +1,7 @@
 """Mugshot —— AstrBot 插件入口。
 
 指令组 `/mugshot`（云崽版 `#<别名><动作>` 的移植），所有卡片回复走 html_render 渲染成图片，
-渲染失败自动降级为纯文本；同时注册 10 个 LLM 工具（见 model/tools.py）供大模型直接调用。
+渲染失败自动降级为纯文本；同时注册 11 个 LLM 工具（见 model/tools.py）供大模型直接调用，其中 mugshot_send_card 可让模型自己出图发图。
 """
 
 import asyncio
@@ -14,6 +14,11 @@ import astrbot.api.message_components as Comp
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
+
+try:  # 4.x 不同小版本导出位置略有差异，拿不到就退回 chain_result
+    from astrbot.api.event import MessageChain
+except Exception:  # pragma: no cover
+    MessageChain = None
 
 from .model import backdrop
 from .model.config import COMMAND_GROUP
@@ -29,6 +34,7 @@ from .model.format import (
     status_view,
     usage_view,
 )
+from .model import tools as tools_module
 from .model.server import client as server
 from .model.tools import build_tools
 from .model.updater import check_for_update, update_log, update_plugin
@@ -128,6 +134,8 @@ class MugshotPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context, config)
         plugin_config.bind(config)
+        # 工具与指令共用同一套渲染管线：把本插件的 html_render 交给工具侧调用
+        tools_module.bind_card_renderer(self.render_card, self._send_image)
         self.context.add_llm_tools(*build_tools())
         self._tasks: list[asyncio.Task] = []
 
@@ -158,6 +166,97 @@ class MugshotPlugin(Star):
             logger.warning(f"[Mugshot] mugshot-server 不可达（{err}）")
 
     # ---------- 渲染与发送 ----------
+
+    async def _send_image(self, event, image: str):
+        """把渲染好的图片主动发到当前会话（LLM 工具调用路径用，不走指令返回值）。"""
+        comp = Comp.Image.fromURL(image) if image.startswith("http") else Comp.Image.fromFileSystem(image)
+        if MessageChain is not None:
+            await event.send(MessageChain([comp]))
+        else:
+            await event.send(event.chain_result([comp]))
+
+    async def render_card(self, view: str, device: str = "", fresh: bool = False, umo: str = "") -> tuple[str, str]:
+        """给 LLM 工具复用：按视图组装数据并渲染成图片，返回 (图片地址, 纯文本摘要)。
+
+        与 `/mugshot` 指令共用模板、脱敏和页脚，保证「AI 自己出的图」与指令出图完全一致。
+        view 取值：devices（设备列表）/ allstatus（全部状态）/ status（单台状态）/ usage（24h 使用）。
+        """
+        view = (view or "devices").strip().lower()
+        tpl = view
+        if view == "devices":
+            resp = await server.get_devices()
+            devices = sort_devices_by_usage(resp.get("devices") or [])
+            if not devices:
+                raise RuntimeError("目前没有任何设备接入")
+            rows = [list_view(d) for d in devices]
+            data = {
+                "title": "Mugshot 设备列表",
+                "count": len(rows),
+                "onlineCount": sum(1 for row in rows if row["online"]),
+                "devices": rows,
+            }
+            summary = f"共 {len(rows)} 台设备（在线 {data['onlineCount']} 台）：" + "、".join(
+                f"{row['device_name']}{'[在线]' if row['online'] else '[离线]'}" for row in rows
+            )
+        elif view == "allstatus":
+            resp = await server.get_devices()
+            devices = list(resp.get("devices") or [])
+            if not devices:
+                raise RuntimeError("目前没有任何设备接入")
+            if fresh:
+                await self._refresh_online_devices(devices)
+            rows = [all_status_view(d) for d in sort_devices_by_usage(devices)]
+            data = {
+                "title": "全部设备当前状态" if fresh else "全部设备状态",
+                "count": len(rows),
+                "onlineCount": sum(1 for row in rows if row["online"]),
+                "hint": "数据来自设备上报快照" if not fresh else "已触发在线设备实时上报",
+                "devices": rows,
+            }
+            summary = "\n".join(
+                f"- {row['device_name']}：{'在线' if row['online'] else '离线'}，正在使用 {row.get('foreground_app') or '无数据'}"
+                for row in rows
+            )
+        elif view == "status":
+            if not device:
+                raise RuntimeError("status 视图需要提供 device（设备名称或 ID）")
+            resp = await server.get_status(device, bool(fresh))
+            data = status_view(resp)
+            data["title"] = "设备当前状态"
+            summary = (
+                f"{data.get('device_name', device)}："
+                f"{'在线' if data.get('online') else '离线'}，"
+                f"正在使用 {data.get('foreground_app') or '无数据'}，"
+                f"电量 {data.get('battery_text') or '-'}，网络 {data.get('network') or '-'}"
+            )
+        elif view == "usage":
+            resp = await server.get_devices()
+            devices = resp.get("devices") or []
+            if not devices:
+                raise RuntimeError("目前没有任何设备接入")
+            rows = [usage_view(d) for d in devices]
+            data = {
+                "title": "24 小时使用统计",
+                "count": len(rows),
+                "hint": "统计窗口为最近 24 小时，数据来自设备最近一次上报",
+                "devices": rows,
+                "time": format_short_time(now_ms()),
+            }
+            summary = "\n".join(
+                f"- {row['device_name']}："
+                + ("、".join(f"{app['app']} {app['time']}" for app in row["apps"]) if row["has_data"] else "暂无记录")
+                for row in rows
+            )
+        else:
+            raise RuntimeError(f"不支持的视图 {view}，可选 devices / allstatus / status / usage")
+
+        data["server"] = plugin_footer()
+        data["backdrop"] = backdrop.get_backdrop()
+        kwargs = {"umo": umo} if umo else {}
+        image = await self.html_render(
+            load_template(tpl), redact_data(data), return_url=True, **kwargs
+        )
+        return image, redact_address(summary)
 
     async def _send(self, event, tpl, data, fallback, rows=None):
         started = time.monotonic()

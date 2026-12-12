@@ -1,6 +1,8 @@
 """供大模型直接调用的工具（FunctionTool）。
 
-工具把设备数据以纯文本返回给模型，由模型组织回答；指令侧（main.py）才渲染图片卡片。
+大部分工具把设备数据以纯文本返回给模型，由模型组织回答；
+mugshot_send_card 则可直接调用指令同一套渲染管线出图并主动发到当前会话
+（渲染能力由 main.py 通过 bind_card_renderer 注入，避免工具反向依赖插件实例）。
 注册方式见 main.py：self.context.add_llm_tools(*build_tools())。
 """
 
@@ -21,6 +23,18 @@ from .format import (
     usage_view,
 )
 from .server import client as server
+
+# 由 main.py 注入：渲染函数 (view, device, fresh, umo) -> (图片地址, 摘要)，
+# 以及发送函数 (event, 图片地址) -> None。工具不直接依赖 Star 实例。
+_card_renderer = None
+_card_sender = None
+
+
+def bind_card_renderer(render, sender=None):
+    """把插件的 html_render 渲染与发图能力交给工具侧使用。"""
+    global _card_renderer, _card_sender
+    _card_renderer = render
+    _card_sender = sender
 
 
 @dataclass
@@ -404,6 +418,61 @@ class MugshotDeviceHistoryTool(FunctionTool[AstrAgentContext]):
         return "\n".join(lines)
 
 
+@dataclass
+class MugshotSendCardTool(FunctionTool[AstrAgentContext]):
+    """把设备信息渲染成图片卡片，并直接发到当前会话。"""
+
+    name: str = "mugshot_send_card"
+    description: str = (
+        "把 Mugshot 设备信息渲染成图片卡片，并直接发送到当前会话（与 /mugshot 指令出图一致）。"
+        "view=devices 设备列表；allstatus 全部设备当前状态；status 单台设备状态（需 device）；"
+        "usage 最近 24 小时使用统计。用户说「发张图」「出个图」「用卡片 / 图片看一下」时调用。"
+        "调用后图片已由你直接发出，不要再让用户自己发指令。"
+    )
+    parameters: dict = Field(
+        default_factory=lambda: {
+            "type": "object",
+            "properties": {
+                "view": {
+                    "type": "string",
+                    "enum": ["devices", "allstatus", "status", "usage"],
+                    "description": "卡片类型：devices 设备列表 / allstatus 全部设备状态 / status 单台状态 / usage 24 小时使用。",
+                },
+                "device": {
+                    "type": "string",
+                    "description": "设备名称或设备 ID，仅 view=status 时需要。",
+                },
+                "fresh": {
+                    "type": "boolean",
+                    "description": "是否先唤醒在线设备实时上报再出图（较慢，默认 false）。",
+                },
+            },
+            "required": ["view"],
+        }
+    )
+
+    async def call(self, context: ContextWrapper[AstrAgentContext], **kwargs) -> ToolExecResult:
+        if _card_renderer is None:
+            return "图片渲染未就绪（插件尚未初始化完成），请改用文本工具查询，或稍后重试。"
+        view = str(kwargs.get("view") or "devices").strip().lower()
+        device = str(kwargs.get("device") or "").strip()
+        fresh = bool(kwargs.get("fresh"))
+        ev = getattr(getattr(context, "context", None), "event", None)
+        umo = str(getattr(ev, "unified_msg_origin", "") or "") if ev is not None else ""
+        try:
+            image, summary = await _card_renderer(view, device, fresh, umo)
+        except Exception as err:
+            return f"生成图片失败：{err}"
+
+        if ev is None or _card_sender is None:
+            return "当前会话不支持主动发图，下面是数据摘要：\n" + summary
+        try:
+            await _card_sender(ev, image)
+        except Exception as err:
+            return f"图片已渲染但发送失败（{err}）。数据摘要：\n{summary}"
+        return "已把图片卡片发到当前会话。\n" + summary
+
+
 def build_tools():
     return [
         MugshotDevicesTool(),
@@ -416,4 +485,5 @@ def build_tools():
         MugshotRefreshDeviceTool(),
         MugshotRefreshAllTool(),
         MugshotDeviceHistoryTool(),
+        MugshotSendCardTool(),
     ]
