@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 每次发版都要递增：与已安装版本相同时系统会拒绝覆盖安装
-        versionCode = 7
+        versionCode = 8
 
         val gitHash = (project.findProperty("gitHash") as String?)?.takeIf { it.isNotBlank() } ?: "dev"
         // 展示版本号：tag 构建对齐发布版本号，否则 1.0.0；构建哈希放 BuildConfig.GIT_HASH
