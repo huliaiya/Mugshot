@@ -1,0 +1,18 @@
+name: astrbot_plugin_mugshot
+author: huliaiya
+version: "1.2.50"
+desc: |
+  设备状态远程查看（Android 设备使用状态卡片）。
+
+  通过 mugshot-server 查看已接入设备的在线状态、正在使用的软件、电量、网络、
+  最近 24 小时使用统计等，回复渲染为图片卡片；同时提供 11 个工具供大模型直接调用（含直接出图发图的渲染工具）。
+
+  指令：`/mugshot 帮助` 查看全部子指令；配置 command_alias 后可用 `#<别名><动作>`（云崽风格）。
+display_name: Mugshot
+short_desc: 远程查看 Android 设备的在线状态与使用情况
+repo: https://github.com/huliaiya/Mugshot
+tags:
+  - device
+  - status
+  - monitor
+astrbot_version: ">=4.30.0,<5"
