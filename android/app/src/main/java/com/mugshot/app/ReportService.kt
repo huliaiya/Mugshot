@@ -40,6 +40,13 @@ class ReportService : Service(), WsClient.Listener {
         const val ACTION_START = "com.mugshot.app.START"
         const val ACTION_STOP = "com.mugshot.app.STOP"
 
+        /** 手表忙时最多排队等这么久（服务端默认等 130 秒，这里留足余量） */
+        private const val MEASURE_QUEUE_BUDGET_MS = 60_000L
+        /** 排队重试间隔 */
+        private const val MEASURE_RETRY_INTERVAL_MS = 2_500L
+        /** 触发成功后等手表回结果的上限：手表测量锁 45 秒，再留 30 秒余量 */
+        private const val MEASURE_RESULT_TIMEOUT_MS = 75_000L
+
         @Volatile
         var isRunning = false
             private set
@@ -99,6 +106,10 @@ class ReportService : Service(), WsClient.Listener {
     private val measureHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingMeasureRequestId: String? = null
     private var pendingMeasureLabel: String? = null
+    // 手表忙碌（自己正在测量/同步）时的排队状态：不立刻拒绝服务端命令，
+    // 而是每 2.5 秒重试一次，直到手表空闲或超出等待预算
+    private var queuedMeasureRequestId: String? = null
+    private var queuedMeasureLabel: String? = null
 
     /** 手表测量完成回调：服务存活时立刻补一次上报，界面是否在前台都不影响 */
     private val measuredListener: (String) -> Unit = { label ->
@@ -188,19 +199,62 @@ class ReportService : Service(), WsClient.Listener {
                 wsClient?.reportMeasureError(requestId, "手表未连接，无法测量$label")
                 return@post
             }
-            if (pendingMeasureRequestId != null) {
+            if (pendingMeasureRequestId != null || queuedMeasureRequestId != null) {
                 wsClient?.reportMeasureError(requestId, "已有测量进行中，请稍后重试")
                 return@post
             }
-            val started = when (kind) {
-                "heart_rate" -> WatchManager.measureHeartRate()
-                "blood_pressure" -> WatchManager.measureBloodPressure()
-                else -> WatchManager.measureSpo2()
+            // 手表自己在后台测量/同步时锁住通道是常态（一轮同步最长 25 秒）。
+            // 以前这里直接回「忙，请稍后重试」，插件拿到失败就整单作废；
+            // 现在改成排队等待，手表一空闲立刻补发。
+            startMeasureWithRetry(
+                kind,
+                requestId,
+                label,
+                System.currentTimeMillis() + MEASURE_QUEUE_BUDGET_MS,
+            )
+        }
+    }
+
+    /**
+     * 触发测量；手表忙就按间隔重试，直到成功触发或超出等待预算。
+     * 预算内成功触发后转由 pendingMeasureRequestId 跟踪结果上报。
+     */
+    private fun startMeasureWithRetry(
+        kind: String,
+        requestId: String,
+        label: String,
+        deadline: Long,
+    ) {
+        if (pendingMeasureRequestId != null && pendingMeasureRequestId != requestId) return
+        if (queuedMeasureRequestId != null && queuedMeasureRequestId != requestId) return
+        if (System.currentTimeMillis() > deadline) {
+            if (queuedMeasureRequestId == requestId) {
+                queuedMeasureRequestId = null
+                queuedMeasureLabel = null
             }
-            if (!started) {
-                wsClient?.reportMeasureError(requestId, "手表正在测量或同步，请稍后重试")
-                return@post
+            LogStore.log("service", "等待手表空闲超时，测量$label 放弃")
+            wsClient?.reportMeasureError(
+                requestId,
+                "手表一直在自动测量/同步，等待 ${MEASURE_QUEUE_BUDGET_MS / 1000} 秒仍未空闲",
+            )
+            return
+        }
+        if (!WatchManager.snapshot().connected) {
+            if (queuedMeasureRequestId == requestId) {
+                queuedMeasureRequestId = null
+                queuedMeasureLabel = null
             }
+            wsClient?.reportMeasureError(requestId, "手表未连接，无法测量$label")
+            return
+        }
+        val started = when (kind) {
+            "heart_rate" -> WatchManager.measureHeartRate()
+            "blood_pressure" -> WatchManager.measureBloodPressure()
+            else -> WatchManager.measureSpo2()
+        }
+        if (started) {
+            queuedMeasureRequestId = null
+            queuedMeasureLabel = null
             pendingMeasureRequestId = requestId
             pendingMeasureLabel = label
             measureHandler.postDelayed({
@@ -209,9 +263,19 @@ class ReportService : Service(), WsClient.Listener {
                     pendingMeasureLabel = null
                     wsClient?.reportMeasureError(requestId, "手表测量$label 超时，未收到有效结果")
                 }
-            }, 120_000L)
+            }, MEASURE_RESULT_TIMEOUT_MS)
             LogStore.log("service", "已按服务端请求触发手表测量：$label")
+            return
         }
+        if (queuedMeasureRequestId == null) {
+            queuedMeasureRequestId = requestId
+            queuedMeasureLabel = label
+            LogStore.log("service", "手表正在自动测量/同步，排队等待后重试测量$label")
+        }
+        measureHandler.postDelayed(
+            { startMeasureWithRetry(kind, requestId, label, deadline) },
+            MEASURE_RETRY_INTERVAL_MS,
+        )
     }
 
     override fun onDestroy() {
@@ -221,6 +285,8 @@ class ReportService : Service(), WsClient.Listener {
         measureHandler.removeCallbacksAndMessages(null)
         pendingMeasureRequestId = null
         pendingMeasureLabel = null
+        queuedMeasureRequestId = null
+        queuedMeasureLabel = null
         // 只有在"用户撤销同意 / 配置被清空"这种真正该停的情况下才停自动同步；
         // 其余情况（改配置时 stop+start、系统回收服务）保持自动同步继续跑，
         // 否则设置页开关还开着、实际定时任务却已经停了，状态与界面不一致。

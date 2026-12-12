@@ -16,6 +16,7 @@ from pydantic.dataclasses import dataclass
 from .format import (
     device_view,
     format_minutes,
+    format_short_time,
     format_uptime,
     sort_devices_by_usage,
     status_view,
@@ -192,6 +193,23 @@ async def _measure(device: str, kind: str, label: str, value_key: str) -> str:
 
     if not resp.get("ok") or resp.get("data_source") != "live":
         reason = resp.get("error") or resp.get("note") or "未收到本次测量结果"
+        # 手表自己在后台测量/同步时通道会短暂被占，服务端此时会附带最近一次读数，
+        # 直接展示给用户，比只回一句「失败」有用得多
+        cached = resp.get("cached") or {}
+        parts = []
+        if cached.get("heart_rate"):
+            parts.append(f"心率 {cached['heart_rate']} 次/分")
+        if cached.get("blood_pressure"):
+            parts.append(f"血压 {cached['blood_pressure']}")
+        if cached.get("spo2"):
+            parts.append(f"血氧 {cached['spo2']}%")
+        if parts:
+            when = format_short_time(cached.get("measured_at") or cached.get("at"))
+            return (
+                f"本次没能测到{label}：{reason}。\n"
+                f"不过最近一次上报里就有读数：{'，'.join(parts)}（{when} 测得）。\n"
+                f"手表常在后台自动测量，占用测量通道；稍等一两分钟再试通常就能测到新数据。"
+            )
         return f"让设备 {device} 测量{label}失败：{reason}。没有取得本次新读数。"
     v = status_view(resp)
     lines = [f"设备：{v['device_name']}（{v['device_model']}，{v['device_id_short']}）"]
@@ -227,7 +245,9 @@ class MugshotMeasureHeartRateTool(FunctionTool[AstrAgentContext]):
     name: str = "mugshot_measure_heart_rate"
     description: str = (
         "让某台 Mugshot 设备连接的手表立即测量一次心率，测完设备会自动上报结果。"
-        "当用户要求「测心率」「看看现在心跳多少」时调用。测量可能需要一两分钟。"
+        "当用户要求「测心率」「看看现在心跳多少」时调用。测量可能需要一两分钟；"
+        "手表在后台自动测量/同步时会占住测量通道，设备端会自动排队等待，"
+        "若最终仍没测到，返回内容里会带上服务端缓存的最近一次读数（要说明这是缓存值）。"
     )
     parameters: dict = Field(default_factory=_measure_params)
 

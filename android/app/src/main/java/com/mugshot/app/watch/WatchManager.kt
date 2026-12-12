@@ -75,7 +75,15 @@ object WatchManager {
     /** 同一地址连续多少次服务发现失败才认定「选错设备」并清空绑定 */
     private const val SERVICE_FAIL_LIMIT = 3
     private const val CANDIDATE_PUBLISH_MS = 400L
-    private const val MEASURE_TIMEOUT_MS = 120_000L
+    /**
+     * 测量通道占用时长：手表实际测量通常 20~40 秒，这段时间内不接受新的测量指令；
+     * 超过就说明固件没回（或正在自己测），必须放开通道，否则后来者会连吃「忙」。
+     * 之前这里是 120 秒，一次没回包的测量会把通道锁满两分钟，是「手表正在测量或同步」
+     * 反复出现的直接原因。
+     */
+    private const val MEASURE_CHANNEL_BUSY_MS = 40_000L
+    /** 测量结果的有效期：超时之后才到的读数视为过期，不再触发上报 */
+    private const val MEASURE_TIMEOUT_MS = 90_000L
     private const val STEP_REFRESH_MS = 60_000L
     private val RECONNECT_DELAYS = longArrayOf(5_000, 10_000, 20_000, 40_000, 60_000)
 
@@ -648,6 +656,7 @@ object WatchManager {
         writeBusy = false
         pendingMeasureLabel = null
         pendingMeasureDeadline = 0L
+        measureChannelUntil = 0L
         main.removeCallbacks(writeTick)
         connectedDevice = null
         version = 0x01
@@ -1010,10 +1019,15 @@ object WatchManager {
     /** 为避免频繁重连：手动同步 5 分钟一次，自动同步 1 小时一次 */
     private var sleepReconnectCooldown = 5 * 60_000L
     private var pendingMeasureDeadline = 0L
+    /** 测量通道占用截止时间（只挡新测量，不挡结果回传） */
+    @Volatile private var measureChannelUntil = 0L
 
     private fun measure(sub: Int): Boolean {
-        if (snap.state != STATE_CONNECTED || pendingMeasureLabel != null ||
-            System.currentTimeMillis() < syncBusyUntil) return false
+        // 只看「通道锁」：正在同步 或 上一条测量还在 40 秒占位期内。
+        // 结果是否已回不影响能否发起新测量——真卡住的固件不该把通道锁死两分钟。
+        if (snap.state != STATE_CONNECTED ||
+            System.currentTimeMillis() < syncBusyUntil ||
+            System.currentTimeMillis() < measureChannelUntil) return false
         val label = when (sub) {
             HryFineProtocol.SUB_MEASURE_HEART -> "心率"
             HryFineProtocol.SUB_MEASURE_BP -> "血压"
@@ -1021,6 +1035,7 @@ object WatchManager {
             else -> "健康"
         }
         pendingMeasureLabel = label
+        measureChannelUntil = System.currentTimeMillis() + MEASURE_CHANNEL_BUSY_MS
         pendingMeasureDeadline = System.currentTimeMillis() + MEASURE_TIMEOUT_MS
         val deadline = pendingMeasureDeadline
         main.postDelayed({

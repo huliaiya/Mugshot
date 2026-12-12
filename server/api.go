@@ -815,6 +815,11 @@ func (a *API) handleMeasure(w http.ResponseWriter, r *http.Request) {
 		resp["data_source"] = "cache"
 		resp["note"] = err.Error()
 		resp["report"] = view.LastReport
+		// 手表忙（自己在后台测量/同步）是最常见的失败原因，此时最近一次上报里
+		// 往往就有刚测出来的读数，带上给插件直接展示，别让用户空手而归
+		if cached := cachedMetrics(view.LastReport); cached != nil {
+			resp["cached"] = cached
+		}
 		log.Printf("[api] 测量失败 device=%s(%s) measure=%s 等待=%s err=%v",
 			view.DeviceName, maskID(view.DeviceID), kind, time.Since(start).Round(time.Millisecond), err)
 	} else {
@@ -832,6 +837,32 @@ func (a *API) handleMeasure(w http.ResponseWriter, r *http.Request) {
 		resp["data_source"] = "none"
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// cachedMetrics 提取最近一次上报里的测量值，供测量失败时回退展示。
+// 返回 nil 表示没有可用读数（只有时间戳不算）。
+func cachedMetrics(rep *Report) map[string]any {
+	if rep == nil || rep.Payload.Watch == nil {
+		return nil
+	}
+	w := rep.Payload.Watch
+	m := map[string]any{"at": rep.Timestamp}
+	if w.HeartRate > 0 {
+		m["heart_rate"] = w.HeartRate
+	}
+	if w.BloodPressure != "" {
+		m["blood_pressure"] = w.BloodPressure
+	}
+	if w.SpO2 > 0 {
+		m["spo2"] = w.SpO2
+	}
+	if len(m) > 1 && w.UpdatedAt > 0 {
+		m["measured_at"] = w.UpdatedAt
+	}
+	if len(m) <= 1 {
+		return nil
+	}
+	return m
 }
 
 // handleHTTPReport is the HTTP fallback ingest for devices without a live
