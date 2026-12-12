@@ -254,32 +254,43 @@ class MugshotHook : IXposedHookLoadPackage {
     }
 
     /**
-     * 把入口行插入设置主页：优先排在「我的设备」行之后（与其它设置项同一列表层级），
-     * 找不到锚点时退到内容列表顶部。
+     * 把入口作为独立卡片插到「我的设备」卡片之后；宿主层级不明时退回卡片内该行之后，
+     * 仍找不到锚点则退到内容列表顶部。
      */
     private fun attachEntryCard(activity: Activity, decor: ViewGroup) {
         if (decor.findViewWithTag<View>(ENTRY_TAG) != null) return
 
-        // 1) 锚点定位：找到“我的设备”标题所在行，插到它后面
         val anchor = findTextView(decor, ANCHOR_TEXT)
-        var rowBg: Drawable? = null
         var inserted = false
         if (anchor != null) {
             val row = anchor.parent as? ViewGroup
-            val group = row?.parent as? ViewGroup
-            if (row != null && group != null) {
-                rowBg = row.background?.constantState?.newDrawable()
-                val idx = group.indexOfChild(row)
+            val card = row?.parent as? ViewGroup
+            val host = card?.parent as? ViewGroup
+
+            // 优先：回到卡片列表层，把入口作為独立卡片插到「我的设备」所在卡片之后
+            if (row != null && card != null && host != null && isLinearLayoutHost(host)) {
+                val cardIdx = host.indexOfChild(card)
+                if (cardIdx >= 0) {
+                    val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
+                    host.addView(entry, cardIdx + 1)
+                    inserted = true
+                    XposedBridge.log("$TAG 入口卡片已独立插到『$ANCHOR_TEXT』卡片之后")
+                }
+            }
+
+            // 次选：宿主层级无法识别时，退回卡片内部该行之后
+            if (!inserted && row != null && card != null) {
+                val idx = card.indexOfChild(row)
                 if (idx >= 0) {
-                    val card = buildEntryCard(activity, rowBg)
-                    group.addView(card, idx + 1)
+                    val entry = buildEntryCard(activity, row.background?.constantState?.newDrawable())
+                    card.addView(entry, idx + 1)
                     inserted = true
                     XposedBridge.log("$TAG 入口行已插到『$ANCHOR_TEXT』之后")
                 }
             }
         }
 
-        // 2) 兜底：锚点缺失时挂到内容宿主顶部
+        // 兜底：锚点缺失时挂到内容宿主顶部
         if (!inserted) {
             val content = decor.findViewById<ViewGroup>(android.R.id.content) ?: decor
             var root: ViewGroup? = null
@@ -288,11 +299,11 @@ class MugshotHook : IXposedHookLoadPackage {
                 if (c is ViewGroup) { root = c; break }
             }
             val host = root ?: content
-            val card = buildEntryCard(activity, rowBg)
+            val entry = buildEntryCard(activity, null)
             if (isLinearLayoutHost(host)) {
-                host.addView(card, 0)
+                host.addView(entry, 0)
             } else {
-                content.addView(card, content.childCount)
+                content.addView(entry, content.childCount)
             }
             XposedBridge.log("$TAG 未找到『$ANCHOR_TEXT』锚点，入口退到内容宿主顶部")
         }
@@ -343,8 +354,8 @@ class MugshotHook : IXposedHookLoadPackage {
             ).apply {
                 leftMargin = dp(12)
                 rightMargin = dp(12)
-                topMargin = dp(3)
-                bottomMargin = dp(3)
+                topMargin = dp(10)
+                bottomMargin = dp(2)
             }
             isClickable = true
             isFocusable = true
