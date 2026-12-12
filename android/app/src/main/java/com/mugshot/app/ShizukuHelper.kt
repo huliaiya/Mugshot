@@ -249,10 +249,19 @@ object ShizukuHelper {
     private var processesCacheAt = 0L
     private var processesCache: List<String> = emptyList()
 
-    private fun installedPackages(ctx: Context): Set<String> = try {
-        ctx.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
-            .map { it.packageName }.toSet()
-    } catch (_: Exception) {
-        emptySet()
+    // 同 RootHelper：只要包名，不解析 meta-data，并缓存 5 分钟
+    @Volatile private var installedAt = 0L
+    @Volatile private var installedCache: Set<String> = emptySet()
+
+    private fun installedPackages(ctx: Context): Set<String> {
+        val now = System.currentTimeMillis()
+        if (now - installedAt < 300_000L) return installedCache
+        installedCache = try {
+            ctx.packageManager.getInstalledApplications(0).map { it.packageName }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        installedAt = now
+        return installedCache
     }
 }

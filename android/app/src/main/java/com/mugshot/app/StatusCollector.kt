@@ -598,16 +598,21 @@ object StatusCollector {
 
     private val labelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private fun appLabel(ctx: Context, pkg: String): String = try {
-        val label = ctx.packageManager
-            .getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0))
-            .toString()
-            .ifBlank { pkg }
-        if (labelCache.size > 200) labelCache.clear()
-        labelCache[pkg] = label
-        label
-    } catch (_: Exception) {
-        labelCache[pkg] ?: ""
+    private fun appLabel(ctx: Context, pkg: String): String {
+        // 先读缓存：此前只写不读，每轮采集都要跨进程查一遍所有后台应用的 label，
+        // 24 个后台应用就是 24 次 Binder 调用，既慢又费电
+        labelCache[pkg]?.let { return it }
+        return try {
+            val label = ctx.packageManager
+                .getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0))
+                .toString()
+                .ifBlank { pkg }
+            if (labelCache.size > 200) labelCache.clear()
+            labelCache[pkg] = label
+            label
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     // ---- 查询与权限 ----

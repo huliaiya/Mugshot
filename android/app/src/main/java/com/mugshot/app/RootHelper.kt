@@ -224,12 +224,22 @@ object RootHelper {
     }
 
     /** 已安装第三方应用包名（供解析器剔除系统进程）；拿不到时返回空集合，解析器按类包名兜底 */
-    private fun installedPackages(ctx: Context): Set<String> = try {
-        val pm = ctx.packageManager
-        pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            .map { it.packageName }
-            .toSet()
-    } catch (_: Exception) {
-        emptySet()
+    // 包列表变化很慢，缓存 5 分钟即可；GET_META_DATA 会额外解析每个应用的
+    // meta-data，这里只需要包名，传 0 能省掉大量跨进程开销
+    @Volatile private var installedAt = 0L
+    @Volatile private var installedCache: Set<String> = emptySet()
+
+    private fun installedPackages(ctx: Context): Set<String> {
+        val now = System.currentTimeMillis()
+        if (now - installedAt < 300_000L) return installedCache
+        installedCache = try {
+            ctx.packageManager.getInstalledApplications(0)
+                .map { it.packageName }
+                .toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        installedAt = now
+        return installedCache
     }
 }

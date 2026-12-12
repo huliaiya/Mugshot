@@ -88,10 +88,17 @@ func (c *wsConn) trySend(b []byte) bool {
 	}
 }
 
+// Close 只置 dead 并投一个 nil 哨兵唤醒 writePump，不再 close(send)。
+// 之前直接 close(send) 与 trySend 的「先查 dead 再发送」两步不是原子的：
+// 另一个 goroutine 恰好在这两步之间 Close，发送那一步就会
+// panic: send on closed channel，整个服务进程直接崩掉。
 func (c *wsConn) Close() {
 	c.closeOnce.Do(func() {
 		c.dead.Store(true)
-		close(c.send)
+		select {
+		case c.send <- nil: // 哨兵：让 writePump 立刻退出
+		default: // 队列已满时 writePump 也会因为 dead 在下一轮退出
+		}
 	})
 }
 
@@ -108,7 +115,9 @@ func (c *wsConn) writePump(onClose func()) {
 	for {
 		select {
 		case msg, ok := <-c.send:
-			if !ok {
+			if !ok || msg == nil {
+				// 退出路径也要设写超时：对端网络已断时裸 WriteMessage 可能一直阻塞
+				_ = c.ws.SetWriteDeadline(time.Now().Add(writeWait))
 				_ = c.ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""))
 				return
 			}
@@ -526,6 +535,8 @@ func (h *Hub) RequestReport(deviceID, reason string, timeout time.Duration) (*Re
 	}))
 	if !sent {
 		delete(h.pending, requestID)
+		// 下发失败不该占用冷却时间，否则用户重试会被「冷却中」挡住
+		delete(h.freshLast, deviceID)
 		h.mu.Unlock()
 		log.Printf("[fresh] request_report 下发失败（连接不可用）device=%s request=%s", deviceID, maskID(requestID))
 		return nil, ErrDeviceOffline

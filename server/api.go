@@ -724,6 +724,8 @@ func (a *API) handleStatus(w http.ResponseWriter, r *http.Request) {
 				resp["device"] = v2
 				resp["last_report_at"] = v2.LastReportAt
 			}
+			// 刚拿到实时上报，就不能再沿用切换前算出来的 stale=true
+			resp["stale"] = false
 		}
 	case fresh && !view.Online:
 		resp["data_source"] = "cache"
