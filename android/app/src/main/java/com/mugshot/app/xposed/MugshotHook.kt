@@ -60,6 +60,7 @@ class MugshotHook : IXposedHookLoadPackage {
         private const val ANCHOR_TEXT = "我的设备"
         private const val ENTRY_PROP_ACTIVE = "persist.mugshot.entry.active"
         private const val ENTRY_PROP_TIME = "persist.mugshot.entry.time"
+        private const val ENTRY_PROP_HIERARCHY = "persist.mugshot.entry.hierarchy"
 
         private const val PROBE_BASE = com.mugshot.app.LspStatus.PROBE_BASE
         private const val PROBE_OP = com.mugshot.app.LspStatus.PROBE_OP
@@ -72,6 +73,10 @@ class MugshotHook : IXposedHookLoadPackage {
 
     @Volatile
     private var apiVersion = 0
+
+    /** 本次注入时记录的宿主层级（简单类名链），回传到 App 诊断区便于定位 ROM 结构 */
+    @Volatile
+    private var entryHierarchy = ""
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         when {
@@ -262,15 +267,15 @@ class MugshotHook : IXposedHookLoadPackage {
 
         val anchor = findTextView(decor, ANCHOR_TEXT)
         var inserted = false
+        entryHierarchy = ""
         if (anchor != null) {
             val row = anchor.parent as? ViewGroup
             val card = row?.parent as? ViewGroup
             val host = card?.parent as? ViewGroup
+            val simple = { v: ViewGroup? -> v?.javaClass?.name?.substringAfterLast('.') ?: "?" }
             XposedBridge.log(
-                "$TAG 锚点层级 anchor=${anchor.javaClass.name} " +
-                    "row=${row?.javaClass?.name}(n=${row?.childCount}) " +
-                    "card=${card?.javaClass?.name}(n=${card?.childCount}) " +
-                    "host=${host?.javaClass?.name}(n=${host?.childCount})"
+                "$TAG 锚点层级 anchor=${simple(anchor as? ViewGroup)} row=${simple(row)} " +
+                    "card=${simple(card)} host=${simple(host)}"
             )
 
             // 优先：回到卡片列表层，把入口作为独立卡片插到「我的设备」所在卡片之后
@@ -281,6 +286,7 @@ class MugshotHook : IXposedHookLoadPackage {
                         val entry = buildEntryCard(activity, card.background?.constantState?.newDrawable())
                         host.addView(entry, cardIdx + 1)
                         inserted = true
+                        entryHierarchy = "host=${simple(host)}>card=${simple(card)}>row=${simple(row)}"
                         XposedBridge.log("$TAG 入口卡片已插入 host 第 ${cardIdx + 1} 位")
                     } catch (t: Throwable) {
                         XposedBridge.log("$TAG 插入 host 失败：${t.message}")
@@ -295,6 +301,7 @@ class MugshotHook : IXposedHookLoadPackage {
                     val entry = buildEntryCard(activity, row.background?.constantState?.newDrawable())
                     card.addView(entry, idx + 1)
                     inserted = true
+                    entryHierarchy = "card=${simple(card)}>row=${simple(row)}"
                     XposedBridge.log("$TAG 入口行已插入卡片内第 ${idx + 1} 位")
                 }
             }
@@ -315,6 +322,7 @@ class MugshotHook : IXposedHookLoadPackage {
             } else {
                 content.addView(entry, content.childCount)
             }
+            entryHierarchy = "fallback"
             XposedBridge.log("$TAG 未找到『$ANCHOR_TEXT』锚点，入口退到内容宿主顶部")
         }
         publishEntryStatus()
@@ -442,6 +450,7 @@ class MugshotHook : IXposedHookLoadPackage {
             val set = XposedHelpers.findMethodExact(sp, "set", String::class.java, String::class.java)
             set.invoke(null, ENTRY_PROP_ACTIVE, "1")
             set.invoke(null, ENTRY_PROP_TIME, System.currentTimeMillis().toString())
+            set.invoke(null, ENTRY_PROP_HIERARCHY, entryHierarchy.take(80))
         } catch (_: Throwable) {
             // 设置进程可能受 SELinux 限制写不了 persist 属性，静默忽略
         }

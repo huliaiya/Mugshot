@@ -60,6 +60,7 @@ object LspStatus {
         val usageAccess: Boolean,
         val entryActive: Boolean = false,
         val entryFresh: Boolean = false,
+        val entryHierarchy: String = "",
     )
 
     private val MANAGERS = listOf(
@@ -84,6 +85,7 @@ object LspStatus {
     // 设置主页快捷入口注入状态（由设置进程内的模块写入）
     private const val ENTRY_PROP_ACTIVE = "persist.mugshot.entry.active"
     private const val ENTRY_PROP_TIME = "persist.mugshot.entry.time"
+    private const val ENTRY_PROP_HIERARCHY = "persist.mugshot.entry.hierarchy"
 
     private val timeFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
@@ -154,6 +156,7 @@ object LspStatus {
         val entryActive = prop(ENTRY_PROP_ACTIVE) == "1"
         val entryTime = prop(ENTRY_PROP_TIME).toLongOrNull() ?: 0L
         val entryFresh = entryActive && entryTime >= bootAt
+        val entryHierarchy = prop(ENTRY_PROP_HIERARCHY)
 
         val (frameworkFiles, filesAccessible) = detectFramework(ctx)
         val injected = selfInjected()
@@ -186,6 +189,7 @@ object LspStatus {
             usageAccess = usageAccess,
             entryActive = entryActive,
             entryFresh = entryFresh,
+            entryHierarchy = entryHierarchy,
         )
     }
 
@@ -241,7 +245,8 @@ object LspStatus {
         val via = if (s.probePath.isNotBlank()) "（探针 ${s.probePath}）" else ""
         val caveat = if (!s.filesAccessible && !s.frameworkFiles) "（框架目录当前不可读，不代表未安装）" else ""
         val entry = if (s.entryFresh) "设置入口：已注入" else "设置入口：未检测到注入"
-        return "$head$via\n框架：$manager$caveat\n使用情况访问：$usage$stamp\n$entry"
+        val hierarchy = if (s.entryHierarchy.isNotBlank()) "\n层级：${s.entryHierarchy}" else ""
+        return "$head$via\n框架：$manager$caveat\n使用情况访问：$usage$stamp\n$entry$hierarchy"
     }
 
     const val PROBE_OP = "android:mugshot_probe"
