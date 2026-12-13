@@ -15,6 +15,12 @@ on:
 permissions:
   contents: write
 
+# 同一时间只跑一个 build-linux：插件快照要 force push 到 main/atae，
+# master 与 tag 两次触发撞在一起会抢 ref 锁（cannot lock ref）。
+concurrency:
+  group: build-linux
+  cancel-in-progress: false
+
 jobs:
   server:
     # 同一套源码分别构建 ARM64 与 x86_64 产物；两者都可用 .deb 或 tar.gz 安装
@@ -241,7 +247,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           TREE=$(git rev-parse HEAD:plugins/mugshot)
           COMMIT=$(git commit-tree "$TREE" -m "sync: 插件内容快照")
-          git push origin "$COMMIT:refs/heads/main" --force
+          # 并发/锁竞争时重试：ref 被另一个 run 短暂占用会报 cannot lock ref
+          ok=""
+          for i in 1 2 3 4 5; do
+            if git push origin "$COMMIT:refs/heads/main" --force; then ok=1; break; fi
+            echo "push 被拒（第 $i 次），2 秒后重试"; sleep $((i * 2))
+          done
+          [[ -n "$ok" ]] || { echo "无法发布 main 分支快照"; exit 1; }
           echo "已发布插件内容到 main 分支"
 
       - name: Publish AstrBot plugin to atae branch
@@ -252,7 +264,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           TREE=$(git rev-parse HEAD:plugins/astrbot_plugin_mugshot)
           COMMIT=$(git commit-tree "$TREE" -m "sync: AstrBot 插件内容快照")
-          git push origin "$COMMIT:refs/heads/atae" --force
+          ok=""
+          for i in 1 2 3 4 5; do
+            if git push origin "$COMMIT:refs/heads/atae" --force; then ok=1; break; fi
+            echo "push 被拒（第 $i 次），2 秒后重试"; sleep $((i * 2))
+          done
+          [[ -n "$ok" ]] || { echo "无法发布 atae 分支快照"; exit 1; }
           echo "已发布 AstrBot 插件内容到 atae 分支"
 
       - name: Upload artifact
