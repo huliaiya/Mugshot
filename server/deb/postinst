@@ -51,6 +51,8 @@ chown -R "$SERVICE_USER:$SERVICE_USER" /var/lib/mugshot
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
   systemctl enable mugshot-server.service || true
+  # root 更新助手：主服务在 NoNewPrivileges 沙箱里无法提权，更新由该 path 单元触发
+  systemctl enable mugshot-update.path || true
   systemctl restart mugshot-server.service || true
 fi
 

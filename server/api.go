@@ -189,6 +189,7 @@ func (a *API) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"ok":             true,
 		"name":           "mugshot-server",
 		"version":        version,
+		"release":        releaseTag,
 		"commit":         commit,
 		"go":             goVersion(),
 		"uptime_sec":     uptimeSec(),
@@ -207,6 +208,7 @@ func (a *API) handleVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":        "mugshot-server",
 		"version":     version,
+		"release":     releaseTag,
 		"commit":      commit,
 		"go":          goVersion(),
 		"latest":      latest,
@@ -993,14 +995,49 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		log.Printf("[update] 安装目录不可写（%v），尝试提权更新", preErr)
+		log.Printf("[update] 安装目录不可写（%v）", preErr)
+		// 首选：交给 root 侧的 mugshot-update.path/.service 助手执行（标准 systemd 安装）
+		if sudoPassword == "" && UpdateHelperInstalled() {
+			staged, err := StageUpdate(a.cfg, rel)
+			if err != nil {
+				log.Printf("[update] 暂存新二进制失败: %v", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":     false,
+					"error":  "准备更新失败：" + err.Error(),
+					"hint":   "检查数据目录磁盘空间与网络；也可以改用管理端填 sudo 密码的方式",
+					"can_sudo": true,
+				})
+				return
+			}
+			reqPath, err := WriteUpdateRequest(a.cfg, staged, rel)
+			if err != nil {
+				log.Printf("[update] 写更新请求失败: %v", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"ok":     false,
+					"error":  "提交更新请求失败：" + err.Error(),
+					"hint":   "数据目录不可写？请检查 /var/lib/mugshot 或安装目录的权限",
+					"can_sudo": true,
+				})
+				return
+			}
+			log.Printf("[update] 已暂存 %s 并提交更新请求 %s，等待 root 助手执行", rel.Tag, reqPath)
+			// 不退出进程：由助手替换并重启，这里先回包让管理端轮询版本变化
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"ok":      true,
+				"pending": true,
+				"updated": false,
+				"to":      rel.Tag,
+				"note":    "已下载并校验新版本，等待系统更新助手替换并重启（约 10 秒）",
+			})
+			return
+		}
 		if sudoPassword == "" {
-			// 告诉管理端"可以补一个 sudo 密码再试"，由 App 弹输入框
+			// 没有系统助手又不是可写目录：只能让用户在管理端补 sudo 密码
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok":       false,
 				"error":    "安装目录不可写：" + preErr.Error(),
 				"can_sudo": true,
-				"hint":     "在管理端「关于 → 服务器 sudo 密码」里填好密码再点更新，服务端会用 sudo 提权替换二进制",
+				"hint":     "在管理端「关于 → 服务器 sudo 密码」里填好密码再点更新；若是 systemd 安装，升级服务端后会自动带上免密码的更新助手",
 			})
 			return
 		}

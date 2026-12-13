@@ -112,6 +112,7 @@ data class MeasureResult(
 /** 服务器健康信息，对应 GET /health。 */
 data class Health(
     val version: String,
+    val release: String,
     val commit: String,
     val go: String,
     val uptimeSec: Long,
@@ -121,6 +122,7 @@ data class Health(
     companion object {
         fun from(o: JSONObject) = Health(
             version = o.optString("version"),
+            release = o.optString("release"),
             commit = o.optString("commit"),
             go = o.optString("go"),
             uptimeSec = o.optLong("uptime_sec"),

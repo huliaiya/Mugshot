@@ -333,6 +333,58 @@ func SelfUpdate(cfg *Config, rel *Release) error {
 // ErrInstallDirNotWritable 表示安装目录不可写（通常是 root 安装、服务以普通用户运行）。
 var ErrInstallDirNotWritable = errors.New("安装目录不可写")
 
+// downloadVerified 把最新 Release 的可执行文件下载到 dir 并完成全部校验：
+// 大小 / SHA-256 / chmod / 实测 --version。返回落盘路径。
+// 任何一步不通过都会删掉临时文件并报错，调用方可以放心地把它当作“已验证的新二进制”。
+func downloadVerified(cfg *Config, rel *Release, dir string) (string, error) {
+	name, url, size, digest := pickAsset(rel)
+	if url == "" {
+		return "", errors.New("该 Release 没有匹配当前平台的资产（需要 linux_arm64/linux_amd64）")
+	}
+	url = applyMirror(cfg, url)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, "mugshot-server.new")
+	log.Printf("[update] 下载 %s (%s)", name, url)
+	var err error
+	if strings.HasSuffix(name, ".tar.gz") {
+		err = downloadTarGzBinary(url, tmp)
+	} else {
+		err = downloadFile(url, tmp)
+	}
+	if err != nil {
+		osRemove(tmp)
+		return "", fmt.Errorf("下载失败: %w", err)
+	}
+	st, statErr := os.Stat(tmp)
+	if statErr != nil || st.Size() < 1024 {
+		osRemove(tmp)
+		return "", fmt.Errorf("下载内容异常（size=%d）", fileSizeOrZero(tmp))
+	}
+	if !strings.HasSuffix(name, ".tar.gz") && size > 0 && st.Size() != size {
+		osRemove(tmp)
+		return "", fmt.Errorf("下载大小 %d 与 Release 声明的 %d 不一致（镜像站可能返回了旧文件），已放弃更新", st.Size(), size)
+	}
+	if digest != "" && !strings.HasSuffix(name, ".tar.gz") {
+		want := strings.TrimPrefix(digest, "sha256:")
+		got, hashErr := sha256File(tmp)
+		if hashErr != nil || !strings.EqualFold(got, want) {
+			osRemove(tmp)
+			return "", fmt.Errorf("下载文件 SHA-256 校验不通过（期望 %s…，实际 %s…）", want[:min(12, len(want))], got)
+		}
+	}
+	if err := os.Chmod(tmp, 0755); err != nil {
+		osRemove(tmp)
+		return "", err
+	}
+	if err := verifyBinaryRelease(tmp, rel.Tag); err != nil {
+		osRemove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
 // SelfUpdateWithSudo 在安装目录不可写时用 sudo 提权（同目录 .new + mv 原子替换）替换二进制。
 // 密码通过 stdin 交给 `sudo -S`，不出现在命令行（ps 看不到），也不写日志。
 // 下载、校验、--version 实测都在本地临时目录完成，未通过校验绝不动线上文件。
@@ -344,12 +396,6 @@ func SelfUpdateWithSudo(cfg *Config, rel *Release, password string) error {
 	if strings.ContainsAny(password, "\n\r\x00") {
 		return errors.New("sudo 密码包含非法字符")
 	}
-
-	name, url, size, digest := pickAsset(rel)
-	if url == "" {
-		return errors.New("该 Release 没有匹配当前平台的资产（需要 linux_arm64/linux_amd64）")
-	}
-	url = applyMirror(cfg, url)
 
 	exePath, err := os.Executable()
 	if err != nil {
@@ -369,36 +415,8 @@ func SelfUpdateWithSudo(cfg *Config, rel *Release, password string) error {
 		return fmt.Errorf("无法创建临时目录: %w", err)
 	}
 	defer os.RemoveAll(staging)
-	tmp := filepath.Join(staging, "mugshot-server.new")
-
-	log.Printf("[update] 提权更新：下载 %s (%s)", name, url)
-	if strings.HasSuffix(name, ".tar.gz") {
-		err = downloadTarGzBinary(url, tmp)
-	} else {
-		err = downloadFile(url, tmp)
-	}
+	tmp, err := downloadVerified(cfg, rel, staging)
 	if err != nil {
-		return fmt.Errorf("下载失败: %w", err)
-	}
-	if st, err := os.Stat(tmp); err != nil || st.Size() < 1024 {
-		return fmt.Errorf("下载内容异常（size=%d）", fileSizeOrZero(tmp))
-	}
-	if !strings.HasSuffix(name, ".tar.gz") && size > 0 {
-		if st, _ := os.Stat(tmp); st != nil && st.Size() != size {
-			return fmt.Errorf("下载大小 %d 与 Release 声明的 %d 不一致，已放弃更新", st.Size(), size)
-		}
-	}
-	if digest != "" && !strings.HasSuffix(name, ".tar.gz") {
-		want := strings.TrimPrefix(digest, "sha256:")
-		got, hashErr := sha256File(tmp)
-		if hashErr != nil || !strings.EqualFold(got, want) {
-			return fmt.Errorf("下载文件 SHA-256 校验不通过（期望 %s…，实际 %s…）", want[:min(12, len(want))], got)
-		}
-	}
-	if err := os.Chmod(tmp, 0755); err != nil {
-		return err
-	}
-	if err := verifyBinaryRelease(tmp, rel.Tag); err != nil {
 		return err
 	}
 
@@ -580,4 +598,157 @@ func UpdateCheckLoop(cfg *Config) {
 			check()
 		}
 	}
+}
+
+// ---- 由 root 侧的 mugshot-update.path/.service 消费的更新请求 ----
+//
+// 标准 systemd 安装带 NoNewPrivileges=true + ProtectSystem=strict：
+// 服务进程既不能用 sudo 提权，沙箱内也写不进 /usr 或 /opt（只读）。
+// 因此把“已验证的新二进制”放在可写的数据目录，落一个请求文件，
+// 由独立的 root 单元来替换并重启服务；管理端不需要提供 sudo 密码。
+
+// UpdateRequest 是落盘的更新请求，由 --apply-update 读取。
+type UpdateRequest struct {
+	Staged      string `json:"staged"`       // 已验证的新二进制绝对路径
+	Target      string `json:"target"`       // 要被替换的线上二进制
+	Tag         string `json:"tag"`          // 期望的发布版本（再次实测校验）
+	RestartUnit string `json:"restart_unit"` // 替换成功后重启的 systemd 单元
+	CreatedAt   int64  `json:"created_at"`
+}
+
+// UpdateRequestPath 返回数据目录下的请求文件路径（该目录对服务用户可写）。
+func UpdateRequestPath(cfg *Config) string {
+	return filepath.Join(cfg.GetDataDir(), "update.request")
+}
+
+// StageUpdate 把最新版本下载校验到数据目录，返回落盘路径。
+func StageUpdate(cfg *Config, rel *Release) (string, error) {
+	return downloadVerified(cfg, rel, filepath.Join(cfg.GetDataDir(), "update"))
+}
+
+// WriteUpdateRequest 原子写出更新请求，交给 root 助手执行。
+func WriteUpdateRequest(cfg *Config, staged string, rel *Release) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if exe, err = filepath.Abs(exe); err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	req := UpdateRequest{
+		Staged:      staged,
+		Target:      exe,
+		Tag:         rel.Tag,
+		RestartUnit: "mugshot-server",
+		CreatedAt:   nowMs(),
+	}
+	path := UpdateRequestPath(cfg)
+	data, err := json.MarshalIndent(req, "", " ")
+	if err != nil {
+		return "", err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		osRemove(tmp)
+		return "", err
+	}
+	return path, nil
+}
+
+// UpdateHelperInstalled 判断 root 侧的更新助手单元是否已经安装。
+func UpdateHelperInstalled() bool {
+	for _, p := range []string{
+		"/etc/systemd/system/mugshot-update.path",
+		"/usr/lib/systemd/system/mugshot-update.path",
+		"/lib/systemd/system/mugshot-update.path",
+	} {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyUpdateRequest 由 --apply-update 以 root 身份执行：替换二进制并重启服务。
+func ApplyUpdateRequest(reqPath string) error {
+	data, err := os.ReadFile(reqPath)
+	if err != nil {
+		return fmt.Errorf("读取更新请求失败: %w", err)
+	}
+	var req UpdateRequest
+	if err := json.Unmarshal(data, &req); err != nil {
+		return fmt.Errorf("解析更新请求失败: %w", err)
+	}
+	if req.Staged == "" || req.Target == "" || req.Tag == "" {
+		return errors.New("更新请求缺少 staged/target/tag")
+	}
+	if !filepath.IsAbs(req.Staged) || !filepath.IsAbs(req.Target) {
+		return errors.New("更新请求里的路径必须是绝对路径")
+	}
+	// 二次校验：只认“实测版本号等于期望 tag”的文件，避免请求文件被替换成任意二进制
+	if err := verifyBinaryRelease(req.Staged, req.Tag); err != nil {
+		return err
+	}
+	if err := os.Chmod(req.Staged, 0755); err != nil {
+		return err
+	}
+
+	// 备份旧二进制到数据目录，便于回滚
+	backup := filepath.Join(filepath.Dir(req.Staged), "mugshot-server.old")
+	if err := copyFile(req.Target, backup); err != nil {
+		log.Printf("[update] 备份旧二进制失败（继续）: %v", err)
+	}
+
+	// 同目录 .new + rename：跨文件系统时先完整拷贝，再原子替换
+	newPath := req.Target + ".new"
+	if err := copyFile(req.Staged, newPath); err != nil {
+		osRemove(newPath)
+		return fmt.Errorf("写入新二进制失败: %w", err)
+	}
+	if err := os.Chmod(newPath, 0755); err != nil {
+		osRemove(newPath)
+		return err
+	}
+	if err := os.Rename(newPath, req.Target); err != nil {
+		osRemove(newPath)
+		return fmt.Errorf("替换二进制失败: %w", err)
+	}
+	log.Printf("[update] root 助手已替换 %s → 版本 %s", req.Target, req.Tag)
+
+	// 请求文件用完即删，避免 path 单元反复触发
+	osRemove(reqPath)
+
+	unit := req.RestartUnit
+	if unit == "" {
+		unit = "mugshot-server"
+	}
+	if out, err := exec.Command("systemctl", "restart", unit).CombinedOutput(); err != nil {
+		log.Printf("[update] 重启 %s 失败: %v（%s）", unit, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("已替换二进制，但重启 %s 失败: %v", unit, err)
+	}
+	log.Printf("[update] 已重启 %s，新版本 %s 生效", unit, req.Tag)
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }

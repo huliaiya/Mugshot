@@ -41,6 +41,12 @@ mkdir -p "$STAGE/usr/share/doc/$PKG"
 install -m 0755 "$BIN" "$STAGE/usr/bin/mugshot-server"
 install -m 0755 "$DIR/mugshot-ctl" "$STAGE/usr/bin/mugshot-ctl"
 install -m 0644 "$DIR/mugshot-server.service" "$STAGE/etc/systemd/system/mugshot-server.service"
+if [ -f "$DIR/mugshot-update.service" ]; then
+  install -m 0644 "$DIR/mugshot-update.service" "$STAGE/etc/systemd/system/mugshot-update.service"
+fi
+if [ -f "$DIR/mugshot-update.path" ]; then
+  install -m 0644 "$DIR/mugshot-update.path" "$STAGE/etc/systemd/system/mugshot-update.path"
+fi
 # 菜单只保留一个"Mugshot 服务端"图形入口；mugshot-ctl 保留二进制供无桌面/SSH 时终端运行，不再注册菜单图标
 if [[ -n "$GUI" ]]; then
   install -m 0755 "$GUI" "$STAGE/usr/bin/mugshot-gui"

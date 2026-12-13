@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for Mugshot server update requests
+Documentation=https://github.com/huliaiya/Mugshot
+
+[Path]
+# 服务进程把"已验证的新二进制 + 请求文件"写进数据目录（该目录在 ReadWritePaths 内），
+# 该文件一出现，path 单元就拉起 mugshot-update.service 以 root 身份执行替换。
+PathExists=/opt/mugshot/data/update.request
+Unit=mugshot-update.service
+
+[Install]
+WantedBy=multi-user.target

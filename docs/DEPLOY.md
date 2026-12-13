@@ -397,7 +397,18 @@ App 启动与每日会检查 GitHub Releases（主源 api.github.com，失败自
 管理端「关于」页新增两个入口：
 
 - **更新服务端**：先查最新 Release 并展示版本说明，确认后让服务端自行下载、校验（大小 / SHA-256 / `--version` 实测）并替换二进制，随后退出由 systemd 拉起新版本，约 5~10 秒恢复。
-- **服务器 sudo 密码**：服务端以普通用户运行、二进制目录属 root（如 `/usr/local/bin`）时，直接替换会失败。填好密码后服务端会用 `sudo -S` 提权替换（密码经 stdin 传入，不进命令行、不写日志）。密码用 Android Keystore 加密存放在手机本地，只发给当前配置的服务器，可随时清除。
+- **服务器 sudo 密码**：仅在非 systemd 场景（手动运行、自定义部署）需要。服务端以普通用户运行、二进制目录属 root 时，填好密码后服务端会用 `sudo -S` 提权替换（密码经 stdin 传入，不进命令行、不写日志）。密码用 Android Keystore 加密存放在手机本地，只发给当前配置的服务器，可随时清除。
+
+**标准 systemd 安装不需要密码**：服务单元带 `NoNewPrivileges=true` + `ProtectSystem=strict`，进程自身既不能 sudo、也写不进 `/usr` 或 `/opt`。因此安装时会额外装两个单元：
+
+| 单元 | 作用 |
+|------|------|
+| `mugshot-update.path` | 监视数据目录下的 `update.request`，一出现就触发助手 |
+| `mugshot-update.service` | 以 root 运行 `mugshot-server --apply-update <request>`：二次校验版本 → 备份旧二进制 → 同目录 `.new` + `rename` 原子替换 → `systemctl restart mugshot-server` |
+
+服务进程只负责「下载 + 校验 + 落请求文件」，真正的替换由 root 助手完成，所以管理端点更新时不用填任何密码。请求文件一次性消费，助手失败时 `ExecStopPost` 会清掉它，管理端会看到版本未变化并给出提示。
+
+> deb 与 `install.sh` 安装都会带这两个单元；老版本升级到本版后单元会自动安装并启用。
 
 > 若服务端是 deb 安装（`ProtectSystem=strict` 把 `/usr` 挂成只读），即使有 sudo 也无法在服务内写 `/usr`，此时 App 会提示改用 `sudo apt install ./mugshot-server_*.deb` 升级，或改用 install.sh 装到 `/opt/mugshot`（该目录在 `ReadWritePaths` 内，可直接自更新）。
 

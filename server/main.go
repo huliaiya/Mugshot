@@ -36,6 +36,7 @@ func main() {
 	doUpdate := flag.Bool("update", false, "download and apply the latest release, then exit (systemd Restart=always will bring the new binary up)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	printConfig := flag.Bool("print-config", false, "print the JSON config file and exit")
+	applyUpdate := flag.String("apply-update", "", "apply a staged update request as root (internal, used by mugshot-update.service)")
 	var sets multiFlag
 	flag.Var(&sets, "set", "update a config key (key=value, repeatable), then exit; token=auto generates a random token")
 	flag.Parse()
@@ -56,6 +57,15 @@ func main() {
 	log.Printf("[mugshot-server] version=%s release=%s commit=%s go=%s", version, releaseTag, commit, goVersion())
 
 	if *showVersion {
+		return
+	}
+
+	// root 更新助手入口：替换二进制并重启服务，不加载配置、不启动监听
+	if *applyUpdate != "" {
+		if err := ApplyUpdateRequest(*applyUpdate); err != nil {
+			log.Printf("[update] 应用更新失败: %v", err)
+			os.Exit(1)
+		}
 		return
 	}
 

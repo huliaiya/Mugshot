@@ -62,7 +62,7 @@ class AboutFragment : Fragment() {
                     val h = result.first as Health
                     val ver = result.second as JSONObject
                     infoView.text = buildString {
-                        append("版本 ${h.version}")
+                        append("版本 ${if (h.release.isNotBlank()) "v${h.release.trimStart('v')}" else h.version}")
                         if (h.commit.isNotBlank()) append(" (${h.commit})")
                         append("\nGo ${h.go}")
                         append("\n运行时长 ${formatUptime(h.uptimeSec)}")
@@ -140,6 +140,18 @@ class AboutFragment : Fragment() {
             if (view == null) return@launch
             when (result) {
                 is JSONObject -> {
+                    if (result.optBoolean("pending")) {
+                        // 标准 systemd 安装：服务端已暂存并提交更新请求，
+                        // 由 root 侧的 mugshot-update.path 单元替换并重启，这里等版本真正变化
+                        val to = result.optString("to")
+                        Toast.makeText(
+                            requireContext(),
+                            "已提交更新到 $to，等待系统更新助手执行…",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        waitForServerBack(expectTag = to)
+                        return@launch
+                    }
                     if (!result.optBoolean("updated", true)) {
                         Toast.makeText(requireContext(), result.optString("note", "已是最新版本"), Toast.LENGTH_LONG).show()
                         refresh()
@@ -238,25 +250,48 @@ class AboutFragment : Fragment() {
         }
     }
 
-    /** 重启后轮询 /health，最多等 30 秒。 */
-    private fun waitForServerBack() {
+    /** 重启后轮询 /health，最多等 30 秒；expectTag 非空时还要等版本真正切到该 tag。 */
+    private fun waitForServerBack(expectTag: String = "") {
         viewLifecycleOwner.lifecycleScope.launch {
             val back = withContext(Dispatchers.IO) {
-                for (i in 0 until 20) {
+                var sawExpected = expectTag.isBlank()
+                // 有期望版本时多等一会儿（助手单元 + 重启），最多约 90 秒
+                val rounds = if (sawExpected) 20 else 60
+                for (i in 0 until rounds) {
                     delay(1500)
                     try {
-                        ApiClient(Prefs.serverUrl, Prefs.token).health()
-                        return@withContext true
+                        val v = ApiClient(Prefs.serverUrl, Prefs.token).versionInfo()
+                        if (expectTag.isNotBlank()) {
+                            val want = expectTag.trimStart('v')
+                            val release = v.optString("release").trimStart('v')
+                            if (release.isNotBlank()) {
+                                if (release == want) {
+                                    sawExpected = true
+                                    break
+                                }
+                            } else if (!v.optBoolean("update", true) &&
+                                v.optString("latest").trimStart('v') == want
+                            ) {
+                                // 旧版服务端没有 release 字段：用"已是最新"当判据
+                                sawExpected = true
+                                break
+                            }
+                        }
                     } catch (_: Exception) {
                         // 服务还在重启中
                     }
                 }
-                false
+                sawExpected
             }
             if (view == null) return@launch
             Toast.makeText(
                 requireContext(),
-                if (back) "服务端已恢复" else "等待服务端恢复超时，请稍后刷新",
+                when {
+                    back && expectTag.isNotBlank() -> "服务端已更新到 $expectTag"
+                    back -> "服务端已恢复"
+                    expectTag.isNotBlank() -> "等待超时：版本还没变。请确认服务端 unit 已随本次升级更新（systemctl status mugshot-update.path）"
+                    else -> "等待服务端恢复超时，请稍后刷新"
+                },
                 Toast.LENGTH_LONG,
             ).show()
             refresh()

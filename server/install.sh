@@ -40,6 +40,16 @@ mkdir -p "$INSTALL_DIR/data"
 install -m 0755 "$BIN_SRC" "$INSTALL_DIR/mugshot-server"
 install -m 0644 "$UNIT_SRC" "/etc/systemd/system/$SERVICE_NAME.service"
 
+# root 更新助手：主服务在 systemd 沙箱里无法提权/写安装目录，
+# 由 path 单元监视 data/update.request，交给这个 root 一次性单元替换并重启。
+if [[ -f "$SRC_DIR/mugshot-update.service" && -f "$SRC_DIR/mugshot-update.path" ]]; then
+  sed "s#/opt/mugshot#$INSTALL_DIR#g" "$SRC_DIR/mugshot-update.service" \
+    > "/etc/systemd/system/mugshot-update.service"
+  sed "s#/opt/mugshot#$INSTALL_DIR#g" "$SRC_DIR/mugshot-update.path" \
+    > "/etc/systemd/system/mugshot-update.path"
+  chmod 0644 "/etc/systemd/system/mugshot-update.service" "/etc/systemd/system/mugshot-update.path"
+fi
+
 # 命令行管理工具：终端里 status/devices/show/token/config/set/logs 等
 if [[ -f "$CTL_SRC" ]]; then
   install -m 0755 "$CTL_SRC" "$INSTALL_DIR/mugshot-ctl"
@@ -75,6 +85,10 @@ chmod 600 "$INSTALL_DIR/config.json"
 echo "==> 启用并启动 systemd 服务"
 systemctl daemon-reload
 systemctl enable --now "$SERVICE_NAME.service"
+if [[ -f "/etc/systemd/system/mugshot-update.path" ]]; then
+  systemctl enable --now mugshot-update.path || \
+    echo "警告: 更新助手未启用，管理端一键更新需要手动填 sudo 密码"
+fi
 sleep 2
 systemctl --no-pager status "$SERVICE_NAME.service" || true
 
