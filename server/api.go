@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -953,6 +954,22 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
 		return
 	}
+	// 可选请求体：{"sudo_password":"…"}。管理端在安装目录不可写时用它提权替换二进制。
+	var body struct {
+		SudoPassword string `json:"sudo_password"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&body)
+	}
+	sudoPassword := strings.TrimSpace(body.SudoPassword)
+
+	if !updateMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "已有一次更新正在进行，请稍后再试"})
+		return
+	}
+	// 更新流程结束（含失败）才释放；进程退出后锁自然消失
+	defer updateMu.Unlock()
+
 	rel, err := CheckLatestReleaseForce(a.cfg)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
@@ -962,25 +979,43 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": false, "current": version, "latest": rel.Tag, "note": "已是最新版本"})
 		return
 	}
-	if err := selfUpdatePrecheck(); err != nil {
-		log.Printf("[update] 自更新预检失败: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"ok":    false,
-			"error": "无法自更新：" + err.Error(),
-			"hint":  "deb 安装方式下 /usr 只读（systemd ProtectSystem=strict），请用 deb 升级：sudo apt install ./mugshot-server_*.deb，或在桌面 GUI 点「手动更新服务端」自动走 deb 升级",
-		})
-		return
+
+	if preErr := selfUpdatePrecheck(); preErr == nil {
+		// 安装目录可写：直接原地替换，不需要提权
+		if err := SelfUpdate(a.cfg, rel); err != nil {
+			log.Printf("[update] 自更新失败: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":      false,
+				"error":   "自更新失败：" + err.Error(),
+				"can_sudo": false,
+				"hint":    "可在桌面 GUI 点「手动更新服务端」改用 deb 升级（deb 文件名带版本，不受镜像缓存影响）",
+			})
+			return
+		}
+	} else {
+		log.Printf("[update] 安装目录不可写（%v），尝试提权更新", preErr)
+		if sudoPassword == "" {
+			// 告诉管理端"可以补一个 sudo 密码再试"，由 App 弹输入框
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":       false,
+				"error":    "安装目录不可写：" + preErr.Error(),
+				"can_sudo": true,
+				"hint":     "在管理端「关于 → 服务器 sudo 密码」里填好密码再点更新，服务端会用 sudo 提权替换二进制",
+			})
+			return
+		}
+		if err := SelfUpdateWithSudo(a.cfg, rel, sudoPassword); err != nil {
+			log.Printf("[update] 提权更新失败: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":       false,
+				"error":    "提权更新失败：" + err.Error(),
+				"can_sudo": true,
+				"hint":     "检查管理端里填的 sudo 密码是否正确，以及运行服务端的用户是否在 sudoers；deb 安装的 /usr 只读，需要改用 install.sh 装到 /opt/mugshot",
+			})
+			return
+		}
 	}
-	// 同步下载 + 校验 + 替换：失败直接回报调用方，不再"先回成功再后台失败"
-	if err := SelfUpdate(a.cfg, rel); err != nil {
-		log.Printf("[update] 自更新失败: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
-			"ok":    false,
-			"error": "自更新失败：" + err.Error(),
-			"hint":  "可在桌面 GUI 点「手动更新服务端」改用 deb 升级（deb 文件名带版本，不受镜像缓存影响）",
-		})
-		return
-	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"updated": true,
@@ -996,5 +1031,8 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		osExit(0)
 	}()
 }
+
+// updateMu 保证同一时刻只有一次更新流程，避免并发提权替换把二进制写坏
+var updateMu sync.Mutex
 
 var osExit = os.Exit

@@ -26,6 +26,9 @@ class AboutFragment : Fragment() {
         val v = inflater.inflate(R.layout.fragment_about, container, false)
         v.findViewById<TextView>(R.id.about_server).text = "服务器：${Prefs.serverUrl}"
         v.findViewById<Button>(R.id.about_check).setOnClickListener { refresh() }
+        v.findViewById<Button>(R.id.about_update).setOnClickListener { checkThenUpdate() }
+        v.findViewById<Button>(R.id.about_sudo).setOnClickListener { editSudoPassword() }
+        syncSudoButton()
         v.findViewById<Button>(R.id.about_restart).setOnClickListener { confirmRestart() }
         v.findViewById<Button>(R.id.about_reconnect).setOnClickListener {
             // 更换服务器：保留当前值预填，回到连接页编辑
@@ -76,6 +79,133 @@ class AboutFragment : Fragment() {
                 is Exception -> infoView.text = "加载失败：${result.message}"
             }
         }
+    }
+
+    private fun syncSudoButton() {
+        val btn = view?.findViewById<Button>(R.id.about_sudo) ?: return
+        btn.text = if (Prefs.hasSudoPassword()) "服务器 sudo 密码（已设置）" else "服务器 sudo 密码（未设置）"
+    }
+
+    // ---- 服务端更新 ----
+
+    /** 先查最新版本，把版本变化和说明摆给用户确认，再执行更新。 */
+    private fun checkThenUpdate() {
+        val ctx = context ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result: Any = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(Prefs.serverUrl, Prefs.token).updateCheck()
+                } catch (e: Exception) { e }
+            }
+            if (view == null) return@launch
+            when (result) {
+                is JSONObject -> {
+                    val latest = result.optString("latest")
+                    val hasUpdate = result.optBoolean("update_available")
+                    if (!hasUpdate) {
+                        Toast.makeText(requireContext(), "服务端已是最新（$latest）", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    val notes = result.optString("notes").trim().take(600)
+                    AlertDialog.Builder(requireContext())
+                        .setTitle("更新服务端到 $latest")
+                        .setMessage(
+                            "当前 ${result.optString("current")} → $latest\n" +
+                                (if (notes.isNotBlank()) "\n$notes\n" else "") +
+                                "\n更新会下载并校验新二进制，然后重启服务端（约几秒），" +
+                                "期间设备上报和查询会短暂中断。",
+                        )
+                        .setPositiveButton("更新") { _, _ -> doUpdate() }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+                is Exception -> Toast.makeText(
+                    requireContext(), "检查更新失败：${result.message}", Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    private fun doUpdate() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val result: Any = withContext(Dispatchers.IO) {
+                try {
+                    ApiClient(Prefs.serverUrl, Prefs.token).updateServer(Prefs.sudoPassword)
+                } catch (e: ApiException) {
+                    e
+                } catch (e: Exception) {
+                    e
+                }
+            }
+            if (view == null) return@launch
+            when (result) {
+                is JSONObject -> {
+                    if (!result.optBoolean("updated", true)) {
+                        Toast.makeText(requireContext(), result.optString("note", "已是最新版本"), Toast.LENGTH_LONG).show()
+                        refresh()
+                        return@launch
+                    }
+                    Toast.makeText(
+                        requireContext(),
+                        "已更新到 ${result.optString("to")}，服务端正在重启…",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    waitForServerBack()
+                }
+                is ApiException -> {
+                    // 服务端说"要 sudo 才能装"：直接把密码输入框弹出来，填完重试
+                    if (result.code == 403 && result.json?.optBoolean("can_sudo") == true) {
+                        editSudoPassword(
+                            reason = result.json?.optString("error").orEmpty(),
+                            thenUpdate = true,
+                        )
+                    } else {
+                        Toast.makeText(requireContext(), "更新失败：${result.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+                is Exception -> Toast.makeText(
+                    requireContext(), "更新失败：${result.message}", Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    /** 编辑 sudo 密码（空值表示清除）。thenUpdate=true 时保存后直接重试更新。 */
+    private fun editSudoPassword(reason: String = "", thenUpdate: Boolean = false) {
+        val ctx = requireContext()
+        val input = android.widget.EditText(ctx).apply {
+            hint = "服务器上运行 mugshot 用户的 sudo 密码"
+            setSingleLine()
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText("")
+        }
+        val box = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+            addView(android.widget.TextView(ctx).apply {
+                text = if (reason.isNotBlank()) "上次失败原因：$reason" else
+                    "安装目录属 root 时更新需要 sudo 提权。密码用本机密钥加密保存，只发给当前配置的服务器。"
+                textSize = 13f
+            })
+            addView(input)
+        }
+        AlertDialog.Builder(ctx)
+            .setTitle("服务器 sudo 密码")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                Prefs.sudoPassword = input.text.toString()
+                syncSudoButton()
+                Toast.makeText(ctx, if (Prefs.hasSudoPassword()) "已保存" else "已清除", Toast.LENGTH_SHORT).show()
+                if (thenUpdate) doUpdate()
+            }
+            .setNegativeButton("取消", null)
+            .setNeutralButton("清除") { _, _ ->
+                Prefs.sudoPassword = ""
+                syncSudoButton()
+                Toast.makeText(ctx, "已清除 sudo 密码", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     /** 二次确认后重启服务端，并等它恢复。 */

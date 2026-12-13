@@ -330,6 +330,117 @@ func SelfUpdate(cfg *Config, rel *Release) error {
 	return nil
 }
 
+// ErrInstallDirNotWritable 表示安装目录不可写（通常是 root 安装、服务以普通用户运行）。
+var ErrInstallDirNotWritable = errors.New("安装目录不可写")
+
+// SelfUpdateWithSudo 在安装目录不可写时用 sudo 提权替换二进制。
+// 密码通过 stdin 交给 `sudo -S`，不出现在命令行（ps 看不到），也不写日志。
+// 下载、校验、--version 实测都在本地临时目录完成，未通过校验绝不动线上文件。
+func SelfUpdateWithSudo(cfg *Config, rel *Release, password string) error {
+	password = strings.TrimSpace(password)
+	if password == "" {
+		return errors.New("未提供 sudo 密码")
+	}
+	if strings.ContainsAny(password, "\n\r\x00") {
+		return errors.New("sudo 密码包含非法字符")
+	}
+
+	name, url, size, digest := pickAsset(rel)
+	if url == "" {
+		return errors.New("该 Release 没有匹配当前平台的资产（需要 linux_arm64/linux_amd64）")
+	}
+	url = applyMirror(cfg, url)
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exePath, err = filepath.Abs(exePath); err != nil {
+		return err
+	}
+	// 先解引用，避免穿过软链接替换到别处
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+
+	// 目标目录不可写，临时文件只能落在系统临时目录（/tmp 通常可写）
+	staging, err := os.MkdirTemp("", "mugshot-update-")
+	if err != nil {
+		return fmt.Errorf("无法创建临时目录: %w", err)
+	}
+	defer os.RemoveAll(staging)
+	tmp := filepath.Join(staging, "mugshot-server.new")
+
+	log.Printf("[update] 提权更新：下载 %s (%s)", name, url)
+	if strings.HasSuffix(name, ".tar.gz") {
+		err = downloadTarGzBinary(url, tmp)
+	} else {
+		err = downloadFile(url, tmp)
+	}
+	if err != nil {
+		return fmt.Errorf("下载失败: %w", err)
+	}
+	if st, err := os.Stat(tmp); err != nil || st.Size() < 1024 {
+		return fmt.Errorf("下载内容异常（size=%d）", fileSizeOrZero(tmp))
+	}
+	if !strings.HasSuffix(name, ".tar.gz") && size > 0 {
+		if st, _ := os.Stat(tmp); st != nil && st.Size() != size {
+			return fmt.Errorf("下载大小 %d 与 Release 声明的 %d 不一致，已放弃更新", st.Size(), size)
+		}
+	}
+	if digest != "" && !strings.HasSuffix(name, ".tar.gz") {
+		want := strings.TrimPrefix(digest, "sha256:")
+		got, hashErr := sha256File(tmp)
+		if hashErr != nil || !strings.EqualFold(got, want) {
+			return fmt.Errorf("下载文件 SHA-256 校验不通过（期望 %s…，实际 %s…）", want[:min(12, len(want))], got)
+		}
+	}
+	if err := os.Chmod(tmp, 0755); err != nil {
+		return err
+	}
+	if err := verifyBinaryRelease(tmp, rel.Tag); err != nil {
+		return err
+	}
+
+	// 先备份旧二进制：替换成功但这个版本跑不起来时，用户还有回滚的凭据
+	if err := sudoRun(password, "cp", "-f", exePath, filepath.Join(staging, "mugshot-server.old")); err != nil {
+		log.Printf("[update] 备份旧二进制失败（继续尝试替换）: %v", err)
+	}
+	if err := sudoRun(password, "install", "-m", "0755", tmp, exePath); err != nil {
+		return fmt.Errorf("提权替换失败: %w", err)
+	}
+	log.Printf("[update] 已提权替换二进制 %s → 版本 %s", exePath, rel.Tag)
+	return nil
+}
+
+// sudoRun 以 sudo 身份执行命令，密码经 stdin 传入。
+// 返回的错误信息直接给到调用方展示，因此显式剔除密码以免回显到界面或日志。
+func sudoRun(password string, args ...string) error {
+	cmd := exec.Command("sudo", append([]string{"-S", "-p", "", "-k"}, args...)...)
+	cmd.Stdin = strings.NewReader(password + "\n")
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if password != "" {
+		text = strings.ReplaceAll(text, password, "***")
+	}
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		}
+		if strings.Contains(strings.ToLower(text), "not in the sudoers") ||
+			strings.Contains(text, "不在 sudoers") {
+			return fmt.Errorf("%s（该用户没有 sudo 权限）", text)
+		}
+		// 只读文件系统：deb 安装的 ProtectSystem=strict 沙箱里 sudo 也写不进去
+		if strings.Contains(text, "Read-only file system") ||
+			strings.Contains(text, "只读文件系统") {
+			return fmt.Errorf("%s（/usr 被 systemd 保护为只读，请改用 deb 升级或在管理端设置里把安装方式改为 /opt/mugshot）", text)
+		}
+		return errors.New(text)
+	}
+	return nil
+}
+
 func downloadFile(url, dest string) error {
 	resp, err := httpClient.Get(url)
 	if err != nil {

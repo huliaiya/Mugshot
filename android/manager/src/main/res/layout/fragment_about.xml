@@ -58,6 +58,29 @@
                 android:text="检查更新" />
 
             <Button
+                android:id="@+id/about_update"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="更新服务端" />
+
+            <Button
+                android:id="@+id/about_sudo"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="服务器 sudo 密码（未设置）" />
+
+            <TextView
+                android:id="@+id/about_sudo_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="服务端以普通用户运行、安装目录属 root 时，更新需要 sudo 提权；密码加密保存在本机，只在更新时发给自己的服务器。"
+                android:textColor="@color/text_sub"
+                android:textSize="12sp" />
+
+            <Button
                 android:id="@+id/about_restart"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

@@ -12,6 +12,7 @@ object Prefs {
     private const val KEY_AUTO_REFRESH = "auto_refresh"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_LOG_AUTO_SCROLL = "log_auto_scroll"
+    private const val KEY_SUDO_SECRET = "sudo_secret"
 
     const val THEME_FOLLOW_SYSTEM = 0
     const val THEME_LIGHT = 1
@@ -41,6 +42,19 @@ object Prefs {
     var themeMode: Int
         get() = sp().getInt(KEY_THEME_MODE, THEME_FOLLOW_SYSTEM)
         set(v) = sp().edit().putInt(KEY_THEME_MODE, v).apply()
+
+    /** 服务端 sudo 密码：只在"安装目录不可写、需要提权替换二进制"时由服务端使用。
+     *  以 Android Keystore 加密后的密文存储，不落明文。 */
+    var sudoPassword: String
+        get() = SecretStore.decrypt(sp().getString(KEY_SUDO_SECRET, "") ?: "")
+        set(v) {
+            val blob = SecretStore.encrypt(v.trim())
+            sp().edit().apply {
+                if (blob.isEmpty()) remove(KEY_SUDO_SECRET) else putString(KEY_SUDO_SECRET, blob)
+            }.apply()
+        }
+
+    fun hasSudoPassword(): Boolean = sudoPassword.isNotBlank()
 
     fun isConfigured(): Boolean = serverUrl.startsWith("http") && token.isNotBlank()
 

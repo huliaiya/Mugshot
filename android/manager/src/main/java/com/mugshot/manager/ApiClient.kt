@@ -7,7 +7,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-class ApiException(val code: Int, message: String) : Exception(message)
+class ApiException(
+    val code: Int,
+    message: String,
+    /** 服务端返回的原始 JSON：更新接口会用 can_sudo / hint 告诉客户端该怎么继续 */
+    val json: JSONObject? = null,
+) : Exception(message)
 
 /**
  * 服务器 REST API 封装（同步，调用方需在 IO 线程 / 协程 Dispatchers.IO 中使用）。
@@ -60,7 +65,7 @@ class ApiClient(baseUrl: String, private val token: String) {
             val json = try { JSONObject(text) } catch (e: Exception) { JSONObject() }
             if (resp.code == 401) throw ApiException(401, "令牌无效或已被轮换，请重新填写 Token")
             if (!resp.isSuccessful) {
-                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" })
+                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" }, json)
             }
             json
         }
@@ -86,6 +91,14 @@ class ApiClient(baseUrl: String, private val token: String) {
     fun logs(lines: Int = 500): String = call("/admin/logs?lines=$lines").optString("logs")
 
     /** POST /admin/restart：重启服务端（由 systemd 自动拉起）。 */
+    /** POST /admin/update_check：查最新 Release（有问题时抛 ApiException）。 */
+    fun updateCheck(): JSONObject = call("/admin/update_check")
+
+    /** POST /admin/update：下载并替换服务端二进制，成功后服务端自动重启。
+     *  sudoPassword 非空时服务端会用它提权（安装目录不可写的场景）。 */
+    fun updateServer(sudoPassword: String): JSONObject =
+        call("/admin/update", "POST", JSONObject().put("sudo_password", sudoPassword))
+
     fun restart(): String = call("/admin/restart", "POST").optString("note", "服务即将重启")
 
     /** 提交设置补丁，返回服务端的提示与端口/重启信息。 */
@@ -116,7 +129,7 @@ class ApiClient(baseUrl: String, private val token: String) {
             val json = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
             if (resp.code == 401) throw ApiException(401, "令牌无效或已被轮换，请重新填写 Token")
             if (!resp.isSuccessful) {
-                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" })
+                throw ApiException(resp.code, json.optString("error").ifBlank { "HTTP ${resp.code}" }, json)
             }
             return parseMeasure(json)
         }
