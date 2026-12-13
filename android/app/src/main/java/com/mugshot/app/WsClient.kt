@@ -356,8 +356,8 @@ class WsClient(
                 if (closed || webSocket !== ws) return
                 heartbeatSeq++
                 webSocket.send(JSONObject().put("type", "heartbeat").toString())
-                // 每 4 次心跳记一行（约 3 分钟）：证明链路存活又不至于刷屏
-                if (heartbeatSeq % 4 == 0) {
+                // 每 10 次心跳记一行（约 10 分钟）：证明链路存活又不至于刷屏
+                if (heartbeatSeq % 10 == 0) {
                     val up = (System.currentTimeMillis() - sessionStartTs) / 1000
                     LogStore.log("ws", "心跳 #${heartbeatSeq}（连续在线 ${up / 60} 分 ${up % 60} 秒）")
                 }

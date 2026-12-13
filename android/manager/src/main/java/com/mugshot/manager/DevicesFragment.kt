@@ -18,7 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 设备页：设备卡片列表，下拉刷新 + 5 秒自动刷新，支持移除 / 删除设备。 */
+/** 设备页：设备卡片列表，下拉刷新 + 8 秒自动刷新（仅页面可见时），支持移除 / 删除设备。 */
 class DevicesFragment : Fragment() {
 
     private lateinit var adapter: DeviceAdapter
@@ -30,7 +30,7 @@ class DevicesFragment : Fragment() {
     private val tick = object : Runnable {
         override fun run() {
             load(showSpinner = false)
-            handler.postDelayed(this, 5000)
+            handler.postDelayed(this, 8000)
         }
     }
 
@@ -56,7 +56,7 @@ class DevicesFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        if (Prefs.autoRefresh) handler.postDelayed(tick, 5000)
+        if (Prefs.autoRefresh) handler.postDelayed(tick, 8000)
     }
 
     override fun onPause() {

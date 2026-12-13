@@ -28,9 +28,9 @@ class MugshotApp : Application() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             try {
-                LogStore.log("crash", "未捕获异常（线程 ${t.name}）：${e.javaClass.name}: ${e.message ?: "无消息"}")
+                LogStore.logNow("crash", "未捕获异常（线程 ${t.name}）：${e.javaClass.name}: ${e.message ?: "无消息"}")
                 android.util.Log.getStackTraceString(e).lineSequence().take(30)
-                    .forEach { if (it.isNotBlank()) LogStore.log("crash", it) }
+                    .forEach { if (it.isNotBlank()) LogStore.logNow("crash", it) }
             } catch (_: Exception) {
             }
             prev?.uncaughtException(t, e)

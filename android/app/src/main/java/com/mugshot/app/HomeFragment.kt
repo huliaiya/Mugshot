@@ -300,8 +300,14 @@ class HomeFragment : Fragment(), WsClient.Listener {
 
     private fun setRow(rowId: Int, labelRes: Int, value: String) {
         val row = view?.findViewById<LinearLayout>(rowId) ?: return
-        row.findViewById<TextView>(R.id.info_label).setText(labelRes)
-        row.findViewById<TextView>(R.id.info_value).text = value
+        val label = row.findViewById<TextView>(R.id.info_label)
+        // 值没变就不碰 TextView：每 8 秒刷新时避免无意义的重排与重绘
+        if (label.tag != labelRes) {
+            label.setText(labelRes)
+            label.tag = labelRes
+        }
+        val valueView = row.findViewById<TextView>(R.id.info_value)
+        if (valueView.text.toString() != value) valueView.text = value
     }
 
     private fun batteryText(level: Int, status: String, source: String): String {

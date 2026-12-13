@@ -16,20 +16,35 @@ class ApiException(val code: Int, message: String) : Exception(message)
 class ApiClient(baseUrl: String, private val token: String) {
 
     private val base = baseUrl.trimEnd('/')
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+
+    // 之前每个 ApiClient 实例都新建两个 OkHttpClient，而设备页每 5 秒轮询一次就 new 一个，
+    // 等于每 5 秒创建两套线程池 + 连接池。改成进程内共享单例，连接也能复用。
+    private val client: OkHttpClient
+        get() = shared
 
     // 测量要等手表实测一次（可达两分钟），单独放宽读超时
-    private val measureClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(140, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val measureClient: OkHttpClient
+        get() = sharedMeasure
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private companion object {
+        private val shared: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val sharedMeasure: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(140, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+    }
 
     private fun call(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
         val rb = Request.Builder()
