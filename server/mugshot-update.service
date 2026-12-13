@@ -7,7 +7,7 @@ Documentation=https://github.com/huliaiya/Mugshot
 # 刻意以 root 运行且不加沙箱——主服务带 NoNewPrivileges + ProtectSystem=strict，
 # 无法自行提权或写入安装目录，更新必须由这个独立单元完成。
 Type=oneshot
-ExecStart=/opt/mugshot/mugshot-server --apply-update /opt/mugshot/data/update.request
+ExecStart=/opt/mugshot/mugshot-server --apply-update-repo=huliaiya/Mugshot --apply-update /opt/mugshot/data/update.request
 # 请求文件处理失败时不要无限重试：清掉它，让管理端看到"未生效"并重试
 ExecStopPost=-/bin/rm -f /opt/mugshot/data/update.request
 TimeoutStartSec=60s

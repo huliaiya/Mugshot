@@ -37,6 +37,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	printConfig := flag.Bool("print-config", false, "print the JSON config file and exit")
 	applyUpdate := flag.String("apply-update", "", "apply a staged update request as root (internal, used by mugshot-update.service)")
+	applyUpdateRepo := flag.String("apply-update-repo", "", "github repo (owner/name) used to verify the staged binary's digest; fixed by the unit file")
 	var sets multiFlag
 	flag.Var(&sets, "set", "update a config key (key=value, repeatable), then exit; token=auto generates a random token")
 	flag.Parse()
@@ -62,7 +63,7 @@ func main() {
 
 	// root 更新助手入口：替换二进制并重启服务，不加载配置、不启动监听
 	if *applyUpdate != "" {
-		if err := ApplyUpdateRequest(*applyUpdate); err != nil {
+		if err := ApplyUpdateRequest(*applyUpdate, *applyUpdateRepo); err != nil {
 			log.Printf("[update] 应用更新失败: %v", err)
 			os.Exit(1)
 		}

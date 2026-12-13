@@ -613,6 +613,8 @@ type UpdateRequest struct {
 	Target      string `json:"target"`       // 要被替换的线上二进制
 	Tag         string `json:"tag"`          // 期望的发布版本（再次实测校验）
 	RestartUnit string `json:"restart_unit"` // 替换成功后重启的 systemd 单元
+	Asset       string `json:"asset"`        // Release 里的资产名（root 侧据此去 GitHub 复核 digest）
+	Digest      string `json:"digest"`       // 资产的 sha256:<hex>
 	CreatedAt   int64  `json:"created_at"`
 }
 
@@ -638,10 +640,20 @@ func WriteUpdateRequest(cfg *Config, staged string, rel *Release) (string, error
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = resolved
 	}
+	if abs, err := filepath.Abs(staged); err == nil {
+		staged = abs
+	}
+	asset, _, _, digest := pickAsset(rel)
+	if digest == "" || strings.HasSuffix(asset, ".tar.gz") {
+		// 没有 GitHub 侧 digest 就无法让 root 助手独立复核，走不了这条通道
+		return "", ErrNoAssetDigest
+	}
 	req := UpdateRequest{
 		Staged:      staged,
 		Target:      exe,
 		Tag:         rel.Tag,
+		Asset:       asset,
+		Digest:      digest,
 		RestartUnit: "mugshot-server",
 		CreatedAt:   nowMs(),
 	}
@@ -675,8 +687,74 @@ func UpdateHelperInstalled() bool {
 	return false
 }
 
+var ErrNoAssetDigest = errors.New("Release 资产缺少 GitHub digest，无法以 root 安全更新")
+
+// fetchReleaseByTag 取指定 tag 的 Release（不带缓存，root 助手专用）。
+func fetchReleaseByTag(repo, tag string) (*Release, error) {
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/tags/"+tag, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "mugshot-server/"+version)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub API 返回 %s", resp.Status)
+	}
+	var rel Release
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&rel); err != nil {
+		return nil, err
+	}
+	return &rel, nil
+}
+
+// verifyAgainstGitHub 用 GitHub 上的资产 digest 复核待替换文件。
+// 请求文件位于服务用户可写目录，只靠 --version 自证可以被伪造，
+// 因此以 GitHub（root 助手自己拉取）作为信任锚。
+func verifyAgainstGitHub(repo string, req *UpdateRequest) error {
+	rel, err := fetchReleaseByTag(repo, req.Tag)
+	if err != nil {
+		return fmt.Errorf("拉取 Release 信息失败: %w", err)
+	}
+	var asset *Asset
+	for i := range rel.Assets {
+		if rel.Assets[i].Name == req.Asset {
+			asset = &rel.Assets[i]
+			break
+		}
+	}
+	if asset == nil {
+		return fmt.Errorf("Release %s 中找不到资产 %s", req.Tag, req.Asset)
+	}
+	if asset.Digest == "" {
+		return ErrNoAssetDigest
+	}
+	if !strings.EqualFold(strings.TrimPrefix(asset.Digest, "sha256:"), strings.TrimPrefix(req.Digest, "sha256:")) {
+		return errors.New("请求里的 digest 与 GitHub 公布的不一致")
+	}
+	got, err := sha256File(req.Staged)
+	if err != nil {
+		return err
+	}
+	want := strings.TrimPrefix(asset.Digest, "sha256:")
+	if !strings.EqualFold(got, want) {
+		return fmt.Errorf("待替换文件 SHA-256 与 GitHub 公布的不一致（期望 %s…，实际 %s…）", want[:min(12, len(want))], got)
+	}
+	if asset.Size > 0 {
+		if st, err := os.Stat(req.Staged); err != nil || st.Size() != asset.Size {
+			return errors.New("待替换文件大小与 GitHub 公布的不一致")
+		}
+	}
+	return nil
+}
+
 // ApplyUpdateRequest 由 --apply-update 以 root 身份执行：替换二进制并重启服务。
-func ApplyUpdateRequest(reqPath string) error {
+// repo 非空时先做 GitHub digest 复核（推荐，单元文件里固定仓库）。
+func ApplyUpdateRequest(reqPath, repo string) error {
 	data, err := os.ReadFile(reqPath)
 	if err != nil {
 		return fmt.Errorf("读取更新请求失败: %w", err)
@@ -691,7 +769,15 @@ func ApplyUpdateRequest(reqPath string) error {
 	if !filepath.IsAbs(req.Staged) || !filepath.IsAbs(req.Target) {
 		return errors.New("更新请求里的路径必须是绝对路径")
 	}
-	// 二次校验：只认“实测版本号等于期望 tag”的文件，避免请求文件被替换成任意二进制
+	// 第一道：GitHub 公布的 digest（root 侧自己拉取，请求文件伪造不了）
+	if repo != "" {
+		if err := verifyAgainstGitHub(repo, &req); err != nil {
+			return err
+		}
+	} else {
+		log.Printf("[update] 未指定 --apply-update-repo，跳过 GitHub digest 复核（仅靠 --version 自证）")
+	}
+	// 第二道：实测版本号必须等于期望 tag
 	if err := verifyBinaryRelease(req.Staged, req.Tag); err != nil {
 		return err
 	}

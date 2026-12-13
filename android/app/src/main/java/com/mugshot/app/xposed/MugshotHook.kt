@@ -317,7 +317,9 @@ class MugshotHook : IXposedHookLoadPackage {
      * 全部不合格宁可不插，也不退回顶部那种压状态栏的形态。
      */
     private fun insertAfterRow(activity: Activity, decor: ViewGroup, anchor: View) {
-        val row = resolveAnchorRow(anchor, decor)
+        // 向上再抬到「整张卡片」级别：设置页里「我的设备」常常是账号卡片的第二行，
+        // 只插到卡片内部就会变成"卡片里多一行"，用户要的是卡片下面新起一整行。
+        val row = liftToCardLevel(resolveAnchorRow(anchor, decor), decor)
         val points = buildInsertPoints(row)
         if (points.isEmpty()) {
             entryHierarchy = "no-point@" + row.javaClass.simpleName
@@ -345,6 +347,30 @@ class MugshotHook : IXposedHookLoadPackage {
             node = parent
         }
         return wideRow ?: anchor
+    }
+
+    /**
+     * 把「行」再抬一层到卡片级：当前行的父容器是**少子项**（≤4 个孩子）的垂直容器，
+     * 且该容器的父级是垂直列表/RecyclerView 时，说明当前行只是卡片内的一行，
+     * 真正该插的位置是整张卡片之后。最多抬两层，避免一路爬到列表根。
+     */
+    private fun liftToCardLevel(row: View, decor: ViewGroup): View {
+        var node = row
+        var guard = 0
+        while (guard++ < 2) {
+            val card = node.parent as? ViewGroup ?: break
+            val list = card.parent as? ViewGroup ?: break
+            if (!(isVerticalGroup(card) || isRecyclerLike(card))) break
+            if (!(isVerticalGroup(list) || isRecyclerLike(list))) break
+            // 卡片这一层子项很少（头像行 + 我的设备行…）；列表层子项通常很多
+            if (card.childCount > 4) break
+            if (list.childCount <= card.childCount) break
+            // 只有接近整列宽的大卡片才抬；窄卡片（图标槽、小分块）直接跳过
+            if (decor.width > 0 && card.width > 0 && card.width < decor.width * 0.7f) break
+            XposedBridge.log("$TAG 入口上抬到卡片级：${card.javaClass.simpleName}（${card.childCount} 个子项）")
+            node = card
+        }
+        return node
     }
 
     /** 候选插入点：只取「垂直父容器的下一个位置」，以及列表卡片内部的末尾。 */

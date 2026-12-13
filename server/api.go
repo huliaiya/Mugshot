@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1010,6 +1011,16 @@ func (a *API) handleUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reqPath, err := WriteUpdateRequest(a.cfg, staged, rel)
+			if errors.Is(err, ErrNoAssetDigest) {
+				log.Printf("[update] 该 Release 资产缺少 digest，无法走 root 助手: %v", err)
+				writeJSON(w, http.StatusForbidden, map[string]any{
+					"ok":       false,
+					"error":    "该版本资产没有 GitHub digest，无法免密更新",
+					"can_sudo": true,
+					"hint":     "请用桌面 GUI 的「手动更新服务端」下载 deb/二进制覆盖安装，或在管理端填 sudo 密码",
+				})
+				return
+			}
 			if err != nil {
 				log.Printf("[update] 写更新请求失败: %v", err)
 				writeJSON(w, http.StatusInternalServerError, map[string]any{
