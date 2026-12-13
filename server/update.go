@@ -333,7 +333,7 @@ func SelfUpdate(cfg *Config, rel *Release) error {
 // ErrInstallDirNotWritable 表示安装目录不可写（通常是 root 安装、服务以普通用户运行）。
 var ErrInstallDirNotWritable = errors.New("安装目录不可写")
 
-// SelfUpdateWithSudo 在安装目录不可写时用 sudo 提权替换二进制。
+// SelfUpdateWithSudo 在安装目录不可写时用 sudo 提权（同目录 .new + mv 原子替换）替换二进制。
 // 密码通过 stdin 交给 `sudo -S`，不出现在命令行（ps 看不到），也不写日志。
 // 下载、校验、--version 实测都在本地临时目录完成，未通过校验绝不动线上文件。
 func SelfUpdateWithSudo(cfg *Config, rel *Release, password string) error {
@@ -406,7 +406,22 @@ func SelfUpdateWithSudo(cfg *Config, rel *Release, password string) error {
 	if err := sudoRun(password, "cp", "-f", exePath, filepath.Join(staging, "mugshot-server.old")); err != nil {
 		log.Printf("[update] 备份旧二进制失败（继续尝试替换）: %v", err)
 	}
-	if err := sudoRun(password, "install", "-m", "0755", tmp, exePath); err != nil {
+	// 同目录写入 .new 再 mv 覆盖：mv 落在同一文件系统是原子 rename，
+	// 不会出现"旧文件已被截断、新文件还没写完"的中间态。
+	newPath := exePath + ".new"
+	cleanup := func() {
+		_ = sudoRun(password, "rm", "-f", newPath)
+	}
+	if err := sudoRun(password, "cp", "-f", tmp, newPath); err != nil {
+		cleanup()
+		return fmt.Errorf("提权写入新二进制失败: %w", err)
+	}
+	if err := sudoRun(password, "chmod", "0755", newPath); err != nil {
+		cleanup()
+		return fmt.Errorf("提权设置权限失败: %w", err)
+	}
+	if err := sudoRun(password, "mv", "-f", newPath, exePath); err != nil {
+		cleanup()
 		return fmt.Errorf("提权替换失败: %w", err)
 	}
 	log.Printf("[update] 已提权替换二进制 %s → 版本 %s", exePath, rel.Tag)
