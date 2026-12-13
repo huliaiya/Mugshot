@@ -154,7 +154,7 @@ class AboutFragment : Fragment() {
                 }
                 is ApiException -> {
                     val canSudo = result.json?.optBoolean("can_sudo") == true
-                    val looksLikeSudo = result.message.startsWith("提权更新失败")
+                    val looksLikeSudo = result.message?.startsWith("提权更新失败") == true
                     // 服务端明确说"要 sudo 才能装"或提权本身失败：直接弹密码框，填完重试
                     if (canSudo && (result.code == 403 || looksLikeSudo)) {
                         editSudoPassword(
