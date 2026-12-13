@@ -5,12 +5,27 @@
 -keep class com.mugshot.app.xposed.** { *; }
 -keep class com.mugshot.app.MugshotApp { *; }
 
-# ShizukuHelper 反射调用 dev.rikka.shizuku.Shizuku.newProcess（库内 private 方法），
-# 混淆后反射会失效，整个 Shizuku 通道会断，整包保留（体积很小）。
--keep class dev.rikka.shizuku.** { *; }
+# ShizukuHelper 反射调用 rikka.shizuku.Shizuku.newProcess（库内 private 方法）。
+# 注意 Maven 坐标是 dev.rikka.shizuku，但 Java 包名是 rikka.shizuku，keep 要写包名。
+# 不保留的话方法会被改名，反射拿不到，Shizuku shell 通道会整体失效。
+-keep class rikka.shizuku.** { *; }
 
 # SwitchExt 反射 SwitchCompat 的 mPositionAnimator / setThumbPosition 做无动画回填
 -keep class androidx.appcompat.widget.SwitchCompat { *; }
+
+
+# Fragment 由 FragmentManager 按类名反射重建（进程被杀后恢复、setRetainInstance 等），
+# 类名被混淆会直接 ClassNotFoundException 崩溃，必须保留类名与构造。
+-keep public class * extends androidx.fragment.app.Fragment {
+    public <init>(...);
+}
+
+# View/自定义控件若被布局 inflate 反射构造（含 <view class="...">），保留构造
+-keep public class * extends android.view.View {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
 
 # 崩溃日志与日志文件要能定位到源码行，保留行号映射
 -keepattributes SourceFile,LineNumberTable
