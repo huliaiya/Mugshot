@@ -35,6 +35,8 @@ object RootHelper {
 
     /** Root 状态缓存 TTL：授权状态不会频繁变化，短 TTL 内复用，避免反复弹授权/ fork su */
     private const val STATUS_TTL_MS = 60_000L
+    /** 前台焦点/可见应用缓存：su dumpsys 是 fork 进程的重操作，15 秒内的界面刷新直接复用 */
+    private const val FG_TTL_MS = 15_000L
     private const val EXEC_TIMEOUT_MS = 8_000L
     private const val DETECT_TIMEOUT_MS = 5_000L
 
@@ -131,28 +133,46 @@ object RootHelper {
         }
     }
 
-    /** 当前焦点应用（包名 / Activity / 可见应用列表）；失败返回 null，由上层降级 */
-    fun foreground(ctx: Context): AppStateParser.Focus? {
-        val now = System.currentTimeMillis()
-        if (now - foregroundAt < 8_000L && lastForeground != null) return lastForeground
-        if (!isGranted(ctx)) return null
+    /** 焦点 + 可见应用的同一次采样结果 */
+    data class FgSnapshot(val focus: AppStateParser.Focus?, val visible: List<String>)
 
-        val activities = run("dumpsys activity activities") ?: return null
-        val windows = run("dumpsys window windows") ?: return null
-        val focus = AppStateParser.parseFocus(activities, windows)
-        if (focus.isEmpty) return null
+    @Volatile
+    private var fgSnap: FgSnapshot? = null
+
+    @Volatile
+    private var fgSnapAt = 0L
+
+    /**
+     * 前台焦点与屏幕可见应用：共用同两份 dumpsys 输出，只解析一次，15 秒内复用。
+     * 之前 foreground / visiblePackages 各自 fork su，单次采集要起 4 个 su 进程，
+     * 首页 5 秒刷新时是最大的耗电来源。
+     */
+    @Synchronized
+    fun foregroundWithVisible(ctx: Context): FgSnapshot {
+        val now = System.currentTimeMillis()
+        fgSnap?.let { if (now - fgSnapAt < FG_TTL_MS) return it }
+        if (!isGranted(ctx)) return FgSnapshot(null, emptyList())
+        val activities = run("dumpsys activity activities") ?: return FgSnapshot(null, emptyList())
+        val windows = run("dumpsys window windows") ?: return FgSnapshot(null, emptyList())
+        val focus = AppStateParser.parseFocus(activities, windows).takeIf { !it.isEmpty }
+        val visible = AppStateParser.parseVisiblePackages(activities, windows, installedPackages(ctx))
+        val snap = FgSnapshot(focus, visible)
+        fgSnap = snap
+        fgSnapAt = now
         lastForeground = focus
         foregroundAt = now
-        return focus
+        return snap
+    }
+
+    /** 当前焦点应用（包名 / Activity）；失败返回 null，由上层降级 */
+    fun foreground(ctx: Context): AppStateParser.Focus? {
+        val cached = lastForeground
+        if (cached != null && System.currentTimeMillis() - foregroundAt < FG_TTL_MS) return cached
+        return foregroundWithVisible(ctx).focus
     }
 
     /** 当前屏幕可见应用（分屏 / 小窗 / 自由窗口 / 画中画） */
-    fun visiblePackages(ctx: Context): List<String> {
-        if (!isGranted(ctx)) return emptyList()
-        val activities = run("dumpsys activity activities") ?: return emptyList()
-        val windows = run("dumpsys window windows") ?: return emptyList()
-        return AppStateParser.parseVisiblePackages(activities, windows, installedPackages(ctx))
-    }
+    fun visiblePackages(ctx: Context): List<String> = foregroundWithVisible(ctx).visible
 
     /** 当前存活的第三方应用进程（不包含最近任务 / 最近使用记录） */
     fun runningPackages(ctx: Context): List<String> {

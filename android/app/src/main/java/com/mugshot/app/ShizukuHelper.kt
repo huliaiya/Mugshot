@@ -207,21 +207,29 @@ object ShizukuHelper {
         return winCache
     }
 
+    private var fgPkgCacheAt = 0L
+    private var fgPkgCache = ""
+
     /**
      * 使用情况权限不可用时的前台应用兜底：shell 读 dumpsys activity，
-     * 取当前 resumed/top 的包名。失败返回空串。
+     * 取当前 resumed/top 的包名。失败返回空串。15 秒内复用，避免每次界面刷新都 fork shell。
      */
+    @Synchronized
     fun dumpsysForegroundPackage(): String {
+        val now = System.currentTimeMillis()
+        if (now - fgPkgCacheAt < 15_000L) return fgPkgCache
+        fgPkgCacheAt = now
         if (!hasPermission()) return ""
         val (code, out) = shell("dumpsys activity activities")
         if (code != 0 || out.isEmpty()) return ""
         val focus = AppStateParser.parseFocus(out, "")
-        return focus.packageName.ifBlank {
+        fgPkgCache = focus.packageName.ifBlank {
             val re = Regex(
                 """(?:mResumedActivity|topResumedActivity|mFocusedApp)[^\n]*?([A-Za-z][\w.]*\.[\w.]+)/""",
             )
             re.find(out)?.groupValues?.get(1) ?: ""
         }
+        return fgPkgCache
     }
 
     /** 当前存活的第三方应用进程（Shell 身份读 dumpsys/ps）；不含最近任务记录 */

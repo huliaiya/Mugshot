@@ -27,10 +27,13 @@ import android.telephony.TelephonyManager
  */
 object StatusCollector {
 
-    // 采集缓存：24h 时长 2 分钟、打开次数 30 分钟。UsageStats 是跨进程 DB 查询，
-    // 缩短轮询频率可明显减少 CPU 唤醒，同时不影响插件展示的时效。
-    private const val USAGE_CACHE_MS = 2 * 60_000L
+    // 采集缓存：24h 时长 8 分钟、打开次数 30 分钟。UsageStats 是跨进程 DB 查询，
+    // 缩短轮询频率可明显减少 CPU 唤醒，同时不影响插件展示的时效（24h 口径本身变化很慢）。
+    private const val USAGE_CACHE_MS = 8 * 60_000L
     private const val COUNT_CACHE_MS = 30 * 60_000L
+
+    /** usage_24h 上报条数上限：按前台时长降序取前 N，避免重度用户带出上百个应用撑大上报体 */
+    private const val USAGE_REPORT_LIMIT = 30
 
     /** 前台事件流有效窗口：超过这个时长的 RESUMED 视为陈旧，不再当作当前前台 */
     private const val FRESH_EVENT_WINDOW_MS = 90_000L
@@ -195,9 +198,10 @@ object StatusCollector {
     private fun resolveForeground(ctx: Context, screenOn: Boolean): FgResult {
         if (!screenOn) return FgResult("", "", "", emptyList(), "")
 
-        // 1. Root：dumpsys 窗口 + Activity，最接近系统真实焦点
-        RootHelper.foreground(ctx)?.let { focus ->
-            val visible = RootHelper.visiblePackages(ctx)
+        // 1. Root：dumpsys 窗口 + Activity，最接近系统真实焦点（与可见应用共用一次采样）
+        val rootSnap = RootHelper.foregroundWithVisible(ctx)
+        rootSnap.focus?.let { focus ->
+            val visible = rootSnap.visible
                 .map { appLabel(ctx, it).ifBlank { it } to it }
             return FgResult(
                 appLabel(ctx, focus.packageName).ifBlank { focus.packageName },
@@ -512,6 +516,7 @@ object StatusCollector {
             }
             .filter { it.min > 0 }
             .sortedByDescending { it.min }
+            .take(USAGE_REPORT_LIMIT)
             .toList()
     }
 
@@ -711,6 +716,19 @@ object StatusCollector {
     @Volatile
     private var usageEmptyLoggedAt = 0L
 
+    private var eventProbeAt = 0L
+    private var eventProbeOk = false
+
+    /** 诊断面板用：24 小时事件流是否非空。跨进程查询本身不便宜，90 秒内复用结果 */
+    private fun hasEvents24h(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - eventProbeAt < 90_000L) return eventProbeOk
+        eventProbeAt = now
+        val events = queryEvents(ctx, now - 24 * 60 * 60_000L, now)
+        eventProbeOk = events != null && events.hasNextEvent()
+        return eventProbeOk
+    }
+
     @Volatile
     private var lastQueryError: String = ""
 
@@ -780,9 +798,7 @@ object StatusCollector {
         // UsageEvents
         runCatching {
             val opAllowed = usageOpMode(ctx) == android.app.AppOpsManager.MODE_ALLOWED
-            val wall = System.currentTimeMillis()
-            val events = queryEvents(ctx, wall - 24 * 60 * 60_000L, wall)
-            val hasEvent = events != null && events.hasNextEvent()
+            val hasEvent = hasEvents24h(ctx)
             out += SourceStatus(
                 Source.USAGE_EVENTS, opAllowed, hasEvent,
                 when {

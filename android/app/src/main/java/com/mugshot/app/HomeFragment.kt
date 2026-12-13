@@ -151,7 +151,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
         // 先回显最近一次缓存，避免卡片空白；后台轮询随后刷新为最新数据
         renderCached()
 
-        // 设备信息 5 秒轮询刷新：采集放到后台线程，主线程只负责渲染，
+        // 设备信息 8 秒轮询刷新：采集放到后台线程，主线程只负责渲染，
         // 避免 UsageStats 跨进程查询阻塞 UI（滚动/点击卡顿的主要来源）。
         // repeatOnLifecycle(RESUMED)：页面不可见（切后台/切页）时自动停止轮询，省电。
         val appCtx = requireContext().applicationContext
@@ -163,14 +163,14 @@ class HomeFragment : Fragment(), WsClient.Listener {
                         runCatching { StatusCollector.collect(appCtx) }.getOrNull()
                     }
                     if (s != null && view != null) renderDeviceInfo(appCtx, s)
-                    // LSPosed / Root / 渠道诊断每 15 秒复查一次：重启后框架可能比 App 晚加载，
+                    // LSPosed / Root / 渠道诊断每 16 秒复查一次：重启后框架可能比 App 晚加载，
                     // 只在 onResume 读一次会一直停在"未挂载"
-                    if (tick++ % 3 == 0) {
+                    if (tick++ % 2 == 0) {
                         refreshLsp()
                         refreshRoot()
                         refreshSources()
                     }
-                    delay(5000)
+                    delay(8000)
                 }
             }
         }

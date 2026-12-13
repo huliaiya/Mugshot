@@ -18,7 +18,7 @@ import androidx.fragment.app.Fragment
 /**
  * 运行日志页：默认显示"最近 24 小时"的完整记录，可切换到"只看本次运行"
  * （服务重启后从头显示）。
- * 每次进入页面自动加载最新内容，页面停留期间每 3 秒自动刷新并滚动到底部。
+ * 每次进入页面自动加载最新内容，开启自动刷新后每 5 秒刷新一次并滚动到底部。
  */
 class LogsFragment : Fragment() {
 
@@ -32,7 +32,7 @@ class LogsFragment : Fragment() {
         override fun run() {
             if (!autoRefresh) return
             reload()
-            handler.postDelayed(this, 3_000L)
+            handler.postDelayed(this, 5_000L)
         }
     }
 

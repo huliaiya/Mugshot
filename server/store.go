@@ -483,7 +483,9 @@ func (s *Store) DeleteDevice(deviceID string) bool {
 // ---- persistence ----
 
 func (s *Store) FlushLoop() {
-	t := time.NewTicker(5 * time.Second)
+	// 10 秒合并一次变更再落盘：上报本身 5 分钟一次，5 秒 tick 只会让同一批变更写两遍
+	// （每次都要序列化整张表），放宽到 10 秒对断电丢数据窗口的影响可以忽略。
+	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	for {
 		select {

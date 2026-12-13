@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 每次发版都要递增：与已安装版本相同时系统会拒绝覆盖安装
-        versionCode = 9
+        versionCode = 10
 
         val gitHash = (project.findProperty("gitHash") as String?)?.takeIf { it.isNotBlank() } ?: "dev"
         // 展示版本号：tag 构建对齐发布版本号，否则 1.0.0；构建哈希放 BuildConfig.GIT_HASH
@@ -35,7 +35,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // 与上报端一致：dex 占比近八成，开 R8 + 资源裁剪后体积大约减半
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("release")
         }
