@@ -12,6 +12,8 @@ android {
         minSdk = 26
         targetSdk = 35
         // versionCode 每次发版都要递增：与已安装版本相同时系统会拒绝覆盖安装
+        // 只保留中英两种语言资源：Material/AndroidX 自带几十种语言，arsc 里占了不少体积
+        resourceConfigurations += listOf("zh", "en")
         versionCode = 10
 
         val gitHash = (project.findProperty("gitHash") as String?)?.takeIf { it.isNotBlank() } ?: "dev"
