@@ -45,6 +45,11 @@
     "description": "卡片使用随机背景图（关闭后只用渐变背景）",
     "default": true
   },
+  "backdrop_api": {
+    "type": "string",
+    "description": "随机背景图接口（返回图片即用，默认 t.alcy.cc 随机二次元图）",
+    "default": "https://t.alcy.cc/mp"
+  },
   "auto_update_check": {
     "type": "bool",
     "description": "插件加载后自动检查一次更新",

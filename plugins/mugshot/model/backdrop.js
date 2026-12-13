@@ -40,7 +40,8 @@ function randomGradient() {
 function randomAccents() {
   const hue = 200 + Math.floor(Math.random() * 21) // 200~220：蓝 ~ 青蓝
   const offsets = [0, -16, 12, -28, 26, -8]
-  return offsets.map(o => `hsl(${(hue + o + 360) % 360} 88% 70%)`)
+  // 老式逗号语法：`hsl(210 88% 70%)` 空格语法在旧 Chromium 上整条非法，文字会退成白色
+  return offsets.map(o => `hsl(${(hue + o + 360) % 360}, 88%, 70%)`)
 }
 
 async function fetchBackdropImage() {
