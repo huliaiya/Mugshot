@@ -26,6 +26,12 @@ class DevicesFragment : Fragment() {
     private lateinit var summary: TextView
     private lateinit var empty: TextView
 
+    @Volatile
+    private var lastHealth: Health? = null
+
+    @Volatile
+    private var lastHealthAt = 0L
+
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -70,7 +76,14 @@ class DevicesFragment : Fragment() {
             val result: Any = withContext(Dispatchers.IO) {
                 try {
                     val api = ApiClient(Prefs.serverUrl, Prefs.token)
-                    Pair(api.health(), api.devices())
+                    // /health 只用于顶部"在线 x / 共 y"，每 60 秒取一次即可；
+                    // 设备列表自身带在线标记，8 秒一次的轮询不必再打一个请求。
+                    val now = System.currentTimeMillis()
+                    val cached = lastHealth
+                    val health = if (cached != null && now - lastHealthAt < 60_000L) cached else {
+                        api.health().also { lastHealth = it; lastHealthAt = now }
+                    }
+                    Pair(health, api.devices())
                 } catch (e: Exception) {
                     e
                 }

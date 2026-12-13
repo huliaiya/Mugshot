@@ -28,7 +28,7 @@ object Prefs {
         get() = sp().getString(KEY_TOKEN, "") ?: ""
         set(v) = sp().edit().putString(KEY_TOKEN, v.trim()).apply()
 
-    /** 设备页是否 5 秒自动刷新 */
+    /** 设备页是否 8 秒自动刷新（仅页面可见时生效） */
     var autoRefresh: Boolean
         get() = sp().getBoolean(KEY_AUTO_REFRESH, true)
         set(v) = sp().edit().putBoolean(KEY_AUTO_REFRESH, v).apply()
