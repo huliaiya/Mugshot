@@ -50,6 +50,7 @@
   .watch .uk .wtag.off { background: rgba(140,150,175,.18); color: #aab4cc; border: 1px solid rgba(140,150,175,.4); }
   .wgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 24px; }
   .wrow { display: flex; justify-content: space-between; align-items: center; font-size: 14px; }
+  .wsub { font-size: 12px; color: #9aa3b8; margin: 2px 0 6px 0; }
   .wrow .wk { color: {{ backdrop.accents[3] }}; }
   .wrow .wv { color: #eef3fb; font-weight: 600; }
   .wfoot { display: flex; gap: 20px; font-size: 13px; color: #aab4cc; margin-top: 9px; }
@@ -93,7 +94,7 @@
           <div class="wrow"><span class="wk">心率</span><span class="wv">{{ d.watch_heart_text }}</span></div>
           <div class="wrow"><span class="wk">血压</span><span class="wv">{{ d.watch_bp_text }}</span></div>
           <div class="wrow"><span class="wk">血氧</span><span class="wv">{{ d.watch_spo2_text }}</span></div>
-          <div class="wrow"><span class="wk">睡眠</span><span class="wv">{{ d.watch_sleep_text }}</span></div>
+          <div class="wrow"><span class="wk">睡眠</span><span class="wv">{{ d.watch_sleep_text }}</span></div>{% if d.watch_sleep_stage_text %}<div class="wsub">{{ d.watch_sleep_stage_text }}</div>{% endif %}
         </div>
         <div class="wfoot"><span>消耗 {{ d.watch_kcal_text }}</span><span>距离 {{ d.watch_distance_text }}</span><span>同步 {{ d.watch_sync_text }}</span></div>
       </div>

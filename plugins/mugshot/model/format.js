@@ -202,7 +202,8 @@ export function watchView(p) {
   const sleepSpan = watchSleepSpan(w.sleep_start, w.sleep_end)
   const bp = String(w.blood_pressure || "").trim()
   const heartText = hr ? `${hr} 次/分` : "-"
-  const sleepText = watchSleepText(sleep, sleepLight, sleepDeep, sleepSpan)
+  const sleepText = watchSleepText(sleep, sleepSpan)
+  const sleepStageText = watchSleepStageText(sleepLight, sleepDeep)
   const bpText = bp || "-"
   const spo2Text = spo2 ? `${spo2}%` : "-"
   // 摘要行：全部健康项都带中文标签，避免只看到"82% · 5820 步 · 72 bpm"这种缺少语义的拼接
@@ -214,7 +215,7 @@ export function watchView(p) {
     spo2 ? `血氧 ${spo2}%` : "",
     sleep ? `睡眠 ${sleepText}` : "",
     sleep && sleepLight !== null && sleepDeep !== null
-      ? `浅睡 ${formatMinutes(sleepLight)} / 深睡 ${formatMinutes(sleepDeep)}`
+      ? `浅 ${formatMinutes(sleepLight)}/深 ${formatMinutes(sleepDeep)}`
       : "",
     dist !== null ? `距离 ${dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${dist} 米`}` : "",
   ].filter(Boolean).join(" · ")
@@ -231,6 +232,7 @@ export function watchView(p) {
     watch_distance_text: dist !== null ? (dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${dist} 米`) : "-",
     watch_heart_text: heartText,
     watch_sleep_text: sleepText,
+    watch_sleep_stage_text: sleepStageText,
     watch_bp_text: bpText,
     watch_spo2_text: spo2Text,
     watch_firmware_text: [w.firmware, w.project].filter(Boolean).join(" / ") || "-",
@@ -396,13 +398,14 @@ function watchSleepSpan(start, end) {
   return ok(a) && ok(b) ? `${a}-${b}` : ""
 }
 
-/** 睡眠展示：总时长 + 入睡-起床；有分段时补浅睡/深睡，一眼看出睡得碎不碎 */
-function watchSleepText(total, light, deep, span) {
+/** 主值：总时长 + 入睡-起床，保持短，避免撑爆 3 列格子 */
+function watchSleepText(total, span) {
   if (!total) return "-"
-  let text = formatMinutes(total)
-  if (span) text += `（${span}）`
-  if (light !== null && deep !== null) {
-    text += ` 浅睡 ${formatMinutes(light)} / 深睡 ${formatMinutes(deep)}`
-  }
-  return text
+  return formatMinutes(total) + (span ? `（${span}）` : "")
+}
+
+/** 副行：浅睡/深睡分段；只有起止时间的包没有分段，返回空串 */
+function watchSleepStageText(light, deep) {
+  if (light === null || deep === null) return ""
+  return `浅睡 ${formatMinutes(light)} · 深睡 ${formatMinutes(deep)}`
 }

@@ -285,7 +285,8 @@ def watch_view(p):
     sleep_span = _watch_sleep_span(w.get("sleep_start"), w.get("sleep_end"))
     bp = str(w.get("blood_pressure") or "").strip()
     heart_text = f"{_fmt_num(hr)} 次/分" if hr else "-"
-    sleep_text = _watch_sleep_text(sleep, sleep_light, sleep_deep, sleep_span)
+    sleep_text = _watch_sleep_text(sleep, sleep_span)
+    sleep_stage_text = _watch_sleep_stage_text(sleep_light, sleep_deep)
     bp_text = bp or "-"
     spo2_text = f"{_fmt_num(spo2)}%" if spo2 else "-"
     # 摘要行：全部健康项都带中文标签，避免只看到「82% · 5820 步 · 72 bpm」这种缺少语义的拼接
@@ -303,7 +304,7 @@ def watch_view(p):
     if sleep:
         parts.append(f"睡眠 {sleep_text}")
     if sleep_light is not None and sleep_deep is not None and sleep:
-        parts.append(f"浅睡 {format_minutes(sleep_light)} / 深睡 {format_minutes(sleep_deep)}")
+        parts.append(f"浅 {format_minutes(sleep_light)}/深 {format_minutes(sleep_deep)}")
     if dist is not None:
         parts.append(f"距离 {dist / 1000:.1f} 公里" if dist >= 1000 else f"距离 {_fmt_num(dist)} 米")
     line = " · ".join(parts)
@@ -320,6 +321,7 @@ def watch_view(p):
         "watch_distance_text": (f"{dist / 1000:.1f} 公里" if dist >= 1000 else f"{_fmt_num(dist)} 米") if dist is not None else "-",
         "watch_heart_text": heart_text,
         "watch_sleep_text": sleep_text,
+        "watch_sleep_stage_text": sleep_stage_text,
         "watch_bp_text": bp_text,
         "watch_spo2_text": spo2_text,
         "watch_firmware_text": " / ".join([x for x in (w.get("firmware"), w.get("project")) if x]) or "-",
@@ -593,13 +595,15 @@ def _watch_sleep_span(start, end):
     return f"{a}-{b}"
 
 
-def _watch_sleep_text(total, light, deep, span):
-    """睡眠展示：总时长 + 入睡-起床；有分段时再补浅睡/深睡，一眼能看出睡得碎不碎。"""
+def _watch_sleep_text(total, span):
+    """主值：总时长 + 入睡-起床，保持短，避免撑爆 3 列格子"""
     if not total:
         return "-"
-    text = format_minutes(total)
-    if span:
-        text += f"（{span}）"
-    if light is not None and deep is not None:
-        text += f" 浅睡 {format_minutes(light)} / 深睡 {format_minutes(deep)}"
-    return text
+    return format_minutes(total) + (f"（{span}）" if span else "")
+
+
+def _watch_sleep_stage_text(light, deep):
+    """副行：浅睡/深睡分段，用小板显示；只有起止时间的包没有分段，返回空串"""
+    if light is None or deep is None:
+        return ""
+    return f"浅睡 {format_minutes(light)} · 深睡 {format_minutes(deep)}"
