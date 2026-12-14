@@ -56,6 +56,19 @@ object WatchManager {
         val bpDia: Int = -1,
         val spo2: Int = -1,
         val sleepMin: Int = -1,
+        /** 浅睡/深睡/清醒（分钟），手表只回起止时间时为 -1 */
+        val sleepLightMin: Int = -1,
+        val sleepDeepMin: Int = -1,
+        val sleepAwakeMin: Int = -1,
+        /** 入睡/起床（当天第几分钟），未知为 -1 */
+        val sleepStartMin: Int = -1,
+        val sleepEndMin: Int = -1,
+        /** 睡眠记录所属日期 yyyyMMdd，未知为 0 */
+        val sleepDateKey: Int = 0,
+        /** true 表示手表只回了起止时间，总时长按跨度推算 */
+        val sleepEstimated: Boolean = false,
+        /** 最近一次收到睡眠帧的时间戳 */
+        val sleepAt: Long = 0,
         val sedentaryOn: Boolean? = null,
         val raiseWristOn: Boolean? = null,
         val detail: String = "",
@@ -85,6 +98,12 @@ object WatchManager {
     /** 测量结果的有效期：超时之后才到的读数视为过期，不再触发上报 */
     private const val MEASURE_TIMEOUT_MS = 90_000L
     private const val STEP_REFRESH_MS = 60_000L
+    /** 睡眠监测窗口至少覆盖 11 小时，否则后半夜会被手表自己截断 */
+    private const val MIN_SLEEP_WINDOW_MIN = 11 * 60
+    /** 夜间睡眠数据超过这么久没更新，就重连补拉一次 */
+    private const val SLEEP_PUMP_STALE_MS = 25 * 60_000L
+    /** 两次补拉之间至少间隔这么久，避免整夜反复重连 */
+    private const val SLEEP_PUMP_COOLDOWN_MS = 20 * 60_000L
     private val RECONNECT_DELAYS = longArrayOf(5_000, 10_000, 20_000, 40_000, 60_000)
 
     private val main = Handler(Looper.getMainLooper())
@@ -265,6 +284,81 @@ object WatchManager {
     private fun notifySynced() {
         if (syncListeners.isEmpty()) return
         main.post { syncListeners.forEach { it() } }
+    }
+
+    /**
+     * 按「睡眠实时监测」开关处理手表的睡眠设置。
+     *
+     * 手表是自己在窗口内统计睡眠的：开关关掉时它根本不生成睡眠记录，客户端要不到；
+     * 窗口太窄（比如只到 06:00）则后半夜的记录会被截断。开关关闭时完全不碰手表设置，
+     * 避免和官方 App 抢配置。
+     */
+    private fun applySleepMonitor(w: HryFineProtocol.SleepWindow) {
+        if (!Prefs.watchSleepMonitor) {
+            if (!sleepMonitorApplied) {
+                sleepMonitorApplied = true
+                LogStore.log("watch", "睡眠实时监测已关闭，不改动手表睡眠设置")
+            }
+            return
+        }
+        val span = HryFineProtocol.sleepWindowSpan(w.startMin, w.endMin)
+        val tooNarrow = span < MIN_SLEEP_WINDOW_MIN
+        if (w.enabled && !tooNarrow) {
+            sleepMonitorApplied = true
+            return
+        }
+        val start: Int
+        val end: Int
+        if (tooNarrow || (w.startMin == 0 && w.endMin == 0)) {
+            start = HryFineProtocol.DEFAULT_SLEEP_START
+            end = HryFineProtocol.DEFAULT_SLEEP_END
+        } else {
+            start = w.startMin
+            end = w.endMin
+        }
+        writeFrame(HryFineProtocol.GROUP_GENERAL, 0x0F, HryFineProtocol.encodeSleepWindow(true, start, end))
+        sleepWindow = HryFineProtocol.SleepWindow(true, start, end)
+        sleepMonitorApplied = true
+        LogStore.log(
+            "watch",
+            (if (w.enabled) "手表睡眠监测窗口过窄，已放宽到 " else "手表睡眠监测原本关闭，已开启 ") +
+                "%02d:%02d-%02d:%02d".format(start / 60, start % 60, end / 60, end % 60),
+        )
+    }
+
+    /** 用户改了「睡眠实时监测」开关：丢掉"已处理"标记，下次设置回包按新开关重来 */
+    fun onSleepMonitorChanged() {
+        sleepMonitorApplied = false
+        LogStore.log("watch", if (Prefs.watchSleepMonitor) "睡眠实时监测已开启" else "睡眠实时监测已关闭")
+        if (!Prefs.watchSleepMonitor) return
+        val w = sleepWindow ?: return
+        applySleepMonitor(w)
+    }
+
+    /**
+     * 夜间补拉：睡眠窗口内、手表数据超过 25 分钟没更新时重连一次。
+     * 手表只在新连接建立后推一次睡眠，重连是唯一能让它重推的办法；节流到 20 分钟一次，
+     * 整夜最多十几次，对续航影响可忽略。
+     */
+    private fun maybePumpSleep() {
+        if (!Prefs.watchSleepMonitor) return
+        if (snap.state != STATE_CONNECTED || pendingMeasureLabel != null) return
+        val w = sleepWindow ?: HryFineProtocol.SleepWindow(
+            true,
+            HryFineProtocol.DEFAULT_SLEEP_START,
+            HryFineProtocol.DEFAULT_SLEEP_END,
+        )
+        if (!w.enabled) return
+        val c = java.util.Calendar.getInstance()
+        val minute = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+        if (!HryFineProtocol.inSleepWindow(w.startMin, w.endMin, minute)) return
+        val now = System.currentTimeMillis()
+        if (sleepFrameAt > 0 && now - sleepFrameAt < SLEEP_PUMP_STALE_MS) return
+        if (now - lastSleepPumpAt < SLEEP_PUMP_COOLDOWN_MS) return
+        lastSleepPumpAt = now
+        lastSleepReconnectAt = now
+        LogStore.log("watch", "睡眠实时监测：夜间睡眠数据超 25 分钟未更新，重连补拉")
+        main.postDelayed({ restartForSleepSync() }, 500L)
     }
 
     fun snapshot(): Snapshot = snap.copy(enabled = Prefs.watchEnabled)
@@ -917,6 +1011,8 @@ object WatchManager {
         }
         // 连上过一次就说明绑定信息有效，清掉失败计数
         serviceFailCount = 0
+        // 每次新连接都重新按开关核对一次手表睡眠设置（重连后设置可能已被手表还原）
+        sleepMonitorApplied = false
         main.removeCallbacks(connectTimeout)
         setState(STATE_CONNECTED, "已连接")
         snap = snap.copy(updatedAt = System.currentTimeMillis())
@@ -1018,6 +1114,12 @@ object WatchManager {
     private var lastSleepReconnectAt = 0L
     /** 为避免频繁重连：手动同步 5 分钟一次，自动同步 1 小时一次 */
     private var sleepReconnectCooldown = 5 * 60_000L
+    /** 手表回报的睡眠监测窗口（开关 + 起止分钟） */
+    private var sleepWindow: HryFineProtocol.SleepWindow? = null
+    /** 本次连接是否已经按开关处理过手表睡眠设置，避免反复写配置 */
+    private var sleepMonitorApplied = false
+    /** 夜间补拉的节流时间 */
+    private var lastSleepPumpAt = 0L
     private var pendingMeasureDeadline = 0L
     /** 测量通道占用截止时间（只挡新测量，不挡结果回传） */
     @Volatile private var measureChannelUntil = 0L
@@ -1272,17 +1374,11 @@ object WatchManager {
                     raiseWristOn = settings[0x07]?.firstOrNull()?.let { (it.toInt() and 0xFF) != 0 },
                 )
                 // 睡眠监测是手表自己按窗口统计的：开关关掉时手表不会生成任何睡眠记录，
-                // 客户端再请求也拿不到。这里只读回诊断，关闭时按原窗口打开
+                // 客户端再请求也拿不到，所以按用户开关决定是否替它打开/放宽窗口
                 HryFineProtocol.parseSleepWindow(settings[0x05])?.let { w ->
+                    sleepWindow = w
                     LogStore.log("watch", "手表睡眠监测 " + w.describe())
-                    if (!w.enabled) {
-                        val unset = w.startMin == 0 && w.endMin == 0
-                        val start = if (unset) 22 * 60 else w.startMin
-                        val end = if (unset) 8 * 60 else w.endMin
-                        writeFrame(HryFineProtocol.GROUP_GENERAL, 0x0F,
-                            HryFineProtocol.encodeSleepWindow(true, start, end))
-                        LogStore.log("watch", "手表睡眠监测原本关闭，已按原窗口开启")
-                    }
+                    applySleepMonitor(w)
                 }
                 publish()
             }
@@ -1296,15 +1392,13 @@ object WatchManager {
                     val token = syncToken
                     main.postDelayed({ finishSync(token) }, 1_500L)
                 } else {
-                    val before = health.sleepLightMin
+                    val before = health.sleepLightMin ?: health.sleepEstimatedMin
                     health = HryFineProtocol.decodeHealth(frame.sub, frame.payload, health, dateKey(1))
-                    if (frame.sub == 0x09 && health.sleepLightMin != null) {
-                        if (health.sleepLightMin != before) sleepFrameAt = System.currentTimeMillis()
+                    if (frame.sub == 0x09 && (health.sleepLightMin != null || health.sleepEstimatedMin != null)) {
+                        val after = health.sleepLightMin ?: health.sleepEstimatedMin
+                        if (after != before) sleepFrameAt = System.currentTimeMillis()
                         wantSleepRefresh = false
-                        LogStore.log(
-                            "watch",
-                            "睡眠解析：浅睡 ${health.sleepLightMin} 分，深睡 ${health.sleepDeepMin} 分，清醒 ${health.sleepAwakeMin ?: 0} 分",
-                        )
+                        LogStore.log("watch", "睡眠解析：" + describeSleep(health))
                     }
                     applyHealth()
                     // 只依据本帧实际包含的有效值完成测量，相同读数也属于新结果。
@@ -1368,6 +1462,12 @@ object WatchManager {
     }
 
     private fun applyHealth() {
+        // 总时长：有分段就按分段相加，只有起止时间时用手表给的估算值
+        val total = when {
+            health.sleepLightMin != null -> (health.sleepLightMin ?: 0) + (health.sleepDeepMin ?: 0)
+            health.sleepEstimatedMin != null -> health.sleepEstimatedMin
+            else -> null
+        }?.takeIf { it in 1..1440 }
         snap = snap.copy(
             steps = health.steps ?: health.hourlySteps ?: snap.steps,
             distanceM = health.distanceM ?: snap.distanceM,
@@ -1376,12 +1476,38 @@ object WatchManager {
             bpSys = health.bpSys ?: snap.bpSys,
             bpDia = health.bpDia ?: snap.bpDia,
             spo2 = health.spo2 ?: snap.spo2,
-            sleepMin = health.sleepLightMin
-                ?.let { light -> light + (health.sleepDeepMin ?: 0) }
-                ?.takeIf { it in 1..1440 }
-                ?: snap.sleepMin,
+            sleepMin = total ?: snap.sleepMin,
+            sleepLightMin = if (health.sleepEstimatedMin != null) snap.sleepLightMin
+                else (health.sleepLightMin ?: snap.sleepLightMin),
+            sleepDeepMin = if (health.sleepEstimatedMin != null) snap.sleepDeepMin
+                else (health.sleepDeepMin ?: snap.sleepDeepMin),
+            sleepAwakeMin = health.sleepAwakeMin ?: snap.sleepAwakeMin,
+            sleepStartMin = health.sleepStartMin ?: snap.sleepStartMin,
+            sleepEndMin = health.sleepEndMin ?: snap.sleepEndMin,
+            sleepDateKey = health.sleepDateKey ?: snap.sleepDateKey,
+            sleepEstimated = when {
+                health.sleepEstimatedMin != null -> true
+                health.sleepLightMin != null -> false
+                else -> snap.sleepEstimated
+            },
+            sleepAt = if (sleepFrameAt > 0) sleepFrameAt else snap.sleepAt,
         )
         publish()
+    }
+
+    /** 日志用：把一份睡眠数据描述成「总时长 + 分段 + 起止 + 日期」 */
+    private fun describeSleep(h: HryFineProtocol.Health): String {
+        val total = (h.sleepLightMin ?: 0) + (h.sleepDeepMin ?: 0)
+        val head = if (h.sleepEstimatedMin != null) {
+            "总 ${h.sleepEstimatedMin} 分（手表只回起止时间）"
+        } else {
+            "浅睡 ${h.sleepLightMin ?: 0} 分，深睡 ${h.sleepDeepMin ?: 0} 分，清醒 ${h.sleepAwakeMin ?: 0} 分，合计 $total 分"
+        }
+        val span = if (h.sleepStartMin != null && h.sleepEndMin != null) {
+            " %02d:%02d-%02d:%02d".format(h.sleepStartMin / 60, h.sleepStartMin % 60, h.sleepEndMin / 60, h.sleepEndMin % 60)
+        } else ""
+        val day = h.sleepDateKey?.let { " ${it / 10000}-%02d-%02d".format((it / 100) % 100, it % 100) } ?: ""
+        return head + span + day
     }
 
     /** 连接期间每分钟刷新一次步数/距离/消耗，避免只有首次连接时同步过一次 */
@@ -1403,6 +1529,7 @@ object WatchManager {
                 return
             }
             syncHealth(forceReport = false)
+            maybePumpSleep()
             main.postDelayed(this, STEP_REFRESH_MS)
         }
     }

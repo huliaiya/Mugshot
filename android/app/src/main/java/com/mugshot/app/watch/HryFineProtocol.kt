@@ -260,6 +260,26 @@ object HryFineProtocol {
             " 窗口=%02d:%02d-%02d:%02d".format(startMin / 60, startMin % 60, endMin / 60, endMin % 60)
     }
 
+    /** 默认睡眠监测窗口：20:00 → 次日 12:00，覆盖绝大多数作息（跨零点） */
+    const val DEFAULT_SLEEP_START = 20 * 60
+    const val DEFAULT_SLEEP_END = 12 * 60
+
+    /** 窗口覆盖的分钟数（跨零点按加一天算）；起止相同视为无效，返回 0 */
+    fun sleepWindowSpan(startMin: Int, endMin: Int): Int {
+        if (startMin < 0 || startMin >= 1440 || endMin < 0 || endMin >= 1440) return 0
+        if (startMin == endMin) return 0
+        val span = if (endMin > startMin) endMin - startMin else 1440 - startMin + endMin
+        return if (span in 1..1440) span else 0
+    }
+
+    /** 某个「当天第几分钟」是否落在睡眠窗口内 */
+    fun inSleepWindow(startMin: Int, endMin: Int, minuteOfDay: Int): Boolean {
+        val span = sleepWindowSpan(startMin, endMin)
+        if (span <= 0) return false
+        val offset = ((minuteOfDay - startMin) % 1440 + 1440) % 1440
+        return offset < span
+    }
+
     fun parseSleepWindow(tag: ByteArray?): SleepWindow? {
         if (tag == null || tag.size < 5) return null
         val start = ((tag[1].toInt() and 0xFF) shl 8) or (tag[2].toInt() and 0xFF)
@@ -282,9 +302,15 @@ object HryFineProtocol {
         val heartRate: Int? = null,
         val bpSys: Int? = null,
         val bpDia: Int? = null,
+        /** 浅睡/深睡/清醒（分钟）：手表只回入睡/起床时为 null，见 sleepEstimatedMin */
         val sleepLightMin: Int? = null,
         val sleepDeepMin: Int? = null,
         val sleepAwakeMin: Int? = null,
+        /** 手表只回起止时间时的总时长（分钟），此时分段不可用 */
+        val sleepEstimatedMin: Int? = null,
+        val sleepStartMin: Int? = null,
+        val sleepEndMin: Int? = null,
+        val sleepDateKey: Int? = null,
         val spo2: Int? = null,
         val hourlySteps: Int? = null,
     )
@@ -355,11 +381,15 @@ object HryFineProtocol {
             // 历史流会带前几天甚至更早的记录，日期早于昨天的直接忽略，避免把旧数据当今天
             val key = dateKey(p)
             if (key != null && minDateKey != null && key < minDateKey) return base
-            val s = sleepFrom(p) ?: return base
+            val d = parseSleepDetail(p) ?: return base
             base.copy(
-                sleepLightMin = s[0],
-                sleepDeepMin = s[1],
-                sleepAwakeMin = if (s[2] >= 0) s[2] else base.sleepAwakeMin,
+                sleepLightMin = if (d.estimated) null else d.lightMin,
+                sleepDeepMin = if (d.estimated) null else d.deepMin,
+                sleepAwakeMin = d.awakeMin ?: base.sleepAwakeMin,
+                sleepEstimatedMin = if (d.estimated) d.totalMin else null,
+                sleepStartMin = d.startMin,
+                sleepEndMin = d.endMin,
+                sleepDateKey = d.dateKey ?: key,
             )
         }
         // 0x1C 是血氧测量指令号，个别固件也用同一个子命令回传结果
@@ -371,19 +401,41 @@ object HryFineProtocol {
         }
     }
 
+    /** 兼容旧调用：返回 [浅睡, 深睡, 清醒]，估算总时长时以 [0]=总时长、[1]=0、[2]=-1 表示 */
+    private fun sleepFrom(p: ByteArray): IntArray? {
+        val d = parseSleepDetail(p) ?: return null
+        if (d.estimated) return intArrayOf(d.totalMin, 0, -1)
+        return intArrayOf(d.lightMin, d.deepMin, d.awakeMin ?: -1)
+    }
+
     /**
-     * 睡眠解析，严格按官方 SleepUtils.receiveTotalSleepData 的布局：
-     * payload [0..1] 日期（压缩位域）、[2..3] 入睡、[4..5] 浅睡、[6..7] 深睡、
-     * [8..9] 起床、[10..11] 清醒，全部大端 16 位。
+     * 睡眠明细：总时长 + 浅睡/深睡/清醒 + 入睡/起床 + 属于哪一天。
+     * 字段布局与官方 SleepUtils.receiveTotalSleepData 一致：payload [0..1] 日期（压缩位域）、
+     * [2..3] 入睡、[4..5] 浅睡、[6..7] 深睡、[8..9] 起床、[10..11] 清醒，全部大端 16 位。
+     */
+    data class SleepDetail(
+        val totalMin: Int,
+        val lightMin: Int,
+        val deepMin: Int,
+        val awakeMin: Int?,
+        val startMin: Int?,
+        val endMin: Int?,
+        val dateKey: Int?,
+        /** true：手表只回了入睡/起床，总时长按跨度推算，分段不可用 */
+        val estimated: Boolean,
+    )
+
+    /**
+     * 解析睡眠帧。
      *
      * 三重校验，避免「读错位却给出一个看起来合理的数字」：
      *  1. 浅睡 + 深睡必须落在 10~960 分钟；
      *  2. 任一段 >1439 分钟按官方的「越界即无效」处理（0xFFFF 是无数据填充）；
      *  3. 入睡到起床跨度可用时，三段之和不能超过跨度（不可能比在床时间还长），
      *     也不能少到一半以下；偏移错一个字节几乎必然通不过这一条。
-     * 三段全 0（手表只回起止时间）时退回跨度差值，其余情况一律丢弃、保留旧值。
+     * 三段全 0（手表只回起止时间）时用跨度兜底，其余情况一律丢弃、保留旧值。
      */
-    private fun sleepFrom(p: ByteArray): IntArray? {
+    fun parseSleepDetail(p: ByteArray): SleepDetail? {
         if (p.size < 6) return null
         var light = u16(p, 4) ?: return null
         var deep = u16(p, 6) ?: return null
@@ -397,8 +449,14 @@ object HryFineProtocol {
             // 只有清醒字段坏掉时单独丢弃，浅睡深睡仍然可信
             awake = null
         }
-        val span = spanMinutes(u16(p, 2), u16(p, 8))
-        if (light + deep == 0) return span?.let { intArrayOf(it, 0, -1) }
+        val start = u16(p, 2)?.takeIf { it < 1440 }
+        val end = u16(p, 8)?.takeIf { it < 1440 }
+        val span = spanMinutes(start, end)
+        val key = dateKey(p)
+        if (light + deep == 0) {
+            val total = span ?: return null
+            return SleepDetail(total, 0, 0, null, start, end, key, estimated = true)
+        }
         if (!sleepPlausible(light, deep)) return null
         if (span != null) {
             // 三段时长不可能长于在床时间；反过来若一半以上对不上，说明字段读错了位置。
@@ -407,7 +465,7 @@ object HryFineProtocol {
             if (stages > span + 15) return null
             if (stages < span / 2) return null
         }
-        return intArrayOf(light, deep, awake ?: -1)
+        return SleepDetail(light + deep, light, deep, awake, start, end, key, estimated = false)
     }
 
     /** 入睡 → 起床的分钟跨度；跨零点自动加一天，超出 10~960 分钟视为不可用 */

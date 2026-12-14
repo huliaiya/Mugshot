@@ -90,6 +90,13 @@ class SettingsFragment : Fragment() {
         val swHr = root.findViewById<android.widget.Switch>(R.id.sw_watch_auto_hr)
         val swBp = root.findViewById<android.widget.Switch>(R.id.sw_watch_auto_bp)
         val swSpo2 = root.findViewById<android.widget.Switch>(R.id.sw_watch_auto_spo2)
+        val swSleep = root.findViewById<android.widget.Switch>(R.id.sw_watch_sleep_monitor)
+
+        swSleep.setCheckedInstant(Prefs.watchSleepMonitor)
+        swSleep.setOnCheckedChangeListener { _, checked ->
+            Prefs.watchSleepMonitor = checked
+            WatchManager.onSleepMonitorChanged()
+        }
 
         // 间隔范围 5~360 分钟，步进 5
         val step = 5

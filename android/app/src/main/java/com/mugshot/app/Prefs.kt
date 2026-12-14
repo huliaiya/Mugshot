@@ -30,6 +30,7 @@ object Prefs {
     const val KEY_WATCH_AUTO_BP = "watch_auto_bp"
     const val KEY_WATCH_AUTO_SPO2 = "watch_auto_spo2"
     const val KEY_WATCH_AUTO_CONNECT = "watch_auto_connect"
+    const val KEY_WATCH_SLEEP_MONITOR = "watch_sleep_monitor"
 
     /** 主题模式：0 跟随系统 / 1 浅色 / 2 深色 */
     const val THEME_FOLLOW_SYSTEM = 0
@@ -124,6 +125,14 @@ object Prefs {
     var watchAutoSyncMin: Int
         get() = sp(MugshotApp.instance).getInt(KEY_WATCH_AUTO_SYNC_MIN, 30)
         set(v) = sp(MugshotApp.instance).edit().putInt(KEY_WATCH_AUTO_SYNC_MIN, v.coerceIn(5, 720)).apply()
+
+    /**
+     * 睡眠实时监测：开着时由 App 打开手表的睡眠监测、把窗口放宽到覆盖整夜，
+     * 并在夜间睡眠数据超过 25 分钟没更新时重连补拉一次。默认开启。
+     */
+    var watchSleepMonitor: Boolean
+        get() = sp(MugshotApp.instance).getBoolean(KEY_WATCH_SLEEP_MONITOR, true)
+        set(v) = sp(MugshotApp.instance).edit().putBoolean(KEY_WATCH_SLEEP_MONITOR, v).apply()
 
     /** 自动同步时是否顺带测量心率 */
     var watchAutoHeart: Boolean

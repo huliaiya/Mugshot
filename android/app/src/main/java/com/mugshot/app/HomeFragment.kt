@@ -526,7 +526,7 @@ class HomeFragment : Fragment(), WsClient.Listener {
             if (s.steps >= 0) getString(R.string.watch_steps_value, s.steps, s.kcal.coerceAtLeast(0), s.distanceM.coerceAtLeast(0)) else DASH,
         )
         setWatchRow(R.id.row_watch_heart, R.string.label_watch_heart, if (s.heartRate > 0) getString(R.string.watch_heart_value, s.heartRate) else DASH)
-        setWatchRow(R.id.row_watch_sleep, R.string.label_watch_sleep, sleepText(s.sleepMin))
+        setWatchRow(R.id.row_watch_sleep, R.string.label_watch_sleep, sleepSummary(s))
         setWatchRow(R.id.row_watch_spo2, R.string.label_watch_spo2, if (s.spo2 > 0) "${s.spo2}%" else DASH)
         setWatchRow(
             R.id.row_watch_bp,
@@ -601,11 +601,37 @@ class HomeFragment : Fragment(), WsClient.Listener {
         row.findViewById<TextView>(R.id.info_value).text = value
     }
 
-    private fun sleepText(min: Int): String {
-        if (min <= 0) return DASH
+    /** 时长文本：7 小时 20 分 / 40 分 */
+    private fun durationText(min: Int): String {
+        if (min <= 0) return "0 分"
         val h = min / 60
         val m = min % 60
         return if (h > 0) "$h 小时 $m 分" else "$m 分"
+    }
+
+    /** 当天第几分钟 → HH:mm */
+    private fun clockText(minuteOfDay: Int): String =
+        "%02d:%02d".format(minuteOfDay / 60, minuteOfDay % 60)
+
+    /**
+     * 睡眠行：总时长 + 入睡-起床 + 浅睡/深睡分段。
+     * 手表只回起止时间时没有分段；数据超过 12 小时没更新会标「非昨夜」，
+     * 避免把前两天的旧睡眠当成今天的结果。
+     */
+    private fun sleepSummary(s: WatchManager.Snapshot): String {
+        if (s.sleepMin <= 0) return DASH
+        val sb = StringBuilder(durationText(s.sleepMin))
+        if (s.sleepStartMin >= 0 && s.sleepEndMin >= 0) {
+            sb.append("  ").append(clockText(s.sleepStartMin)).append("-").append(clockText(s.sleepEndMin))
+        }
+        if (!s.sleepEstimated && s.sleepLightMin >= 0 && s.sleepDeepMin >= 0) {
+            sb.append("（浅 ").append(durationText(s.sleepLightMin))
+                .append(" / 深 ").append(durationText(s.sleepDeepMin)).append("）")
+        }
+        if (s.sleepAt > 0 && System.currentTimeMillis() - s.sleepAt > 12 * 3600_000L) {
+            sb.append("  非昨夜")
+        }
+        return sb.toString()
     }
 
     private companion object {

@@ -115,6 +115,8 @@
     <string name="label_temperature">温度</string>
     <string name="label_log_autoscroll">运行日志自动滚动</string>
     <string name="hint_log_autoscroll">开启后新日志出现时自动滚到最底部，关闭则保持当前阅读位置</string>
+    <string name="label_watch_sleep_monitor">睡眠实时监测</string>
+    <string name="hint_watch_sleep_monitor">让手表开启睡眠监测并把窗口放宽到整夜（20:00–12:00）；夜间数据超过 25 分钟没更新时会自动重连补拉</string>
     <string name="label_watch_auto_sync">手表自动同步</string>
     <string name="hint_watch_auto_sync">开启后按设定间隔自动连接手表并拉取步数、心率、血压、血氧与睡眠</string>
     <string name="label_watch_auto_sync_min">同步间隔</string>

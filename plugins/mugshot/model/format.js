@@ -197,9 +197,12 @@ export function watchView(p) {
   const hr = num(w.heart_rate)
   const spo2 = num(w.spo2)
   const sleep = num(w.sleep_min)
+  const sleepLight = num(w.sleep_light_min)
+  const sleepDeep = num(w.sleep_deep_min)
+  const sleepSpan = watchSleepSpan(w.sleep_start, w.sleep_end)
   const bp = String(w.blood_pressure || "").trim()
   const heartText = hr ? `${hr} 次/分` : "-"
-  const sleepText = sleep ? formatMinutes(sleep) : "-"
+  const sleepText = watchSleepText(sleep, sleepLight, sleepDeep, sleepSpan)
   const bpText = bp || "-"
   const spo2Text = spo2 ? `${spo2}%` : "-"
   // 摘要行：全部健康项都带中文标签，避免只看到"82% · 5820 步 · 72 bpm"这种缺少语义的拼接
@@ -210,6 +213,9 @@ export function watchView(p) {
     bp ? `血压 ${bp}` : "",
     spo2 ? `血氧 ${spo2}%` : "",
     sleep ? `睡眠 ${sleepText}` : "",
+    sleep && sleepLight !== null && sleepDeep !== null
+      ? `浅睡 ${formatMinutes(sleepLight)} / 深睡 ${formatMinutes(sleepDeep)}`
+      : "",
     dist !== null ? `距离 ${dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${dist} 米`}` : "",
   ].filter(Boolean).join(" · ")
   return {
@@ -380,4 +386,23 @@ export function formatMinutes(min) {
 export function pluginFooter() {
   // 卡片会被转发到群聊，页脚只放品牌名，不暴露服务端地址
   return "Mugshot"
+}
+
+/** 入睡-起床文本：服务端存 HH:mm，格式不对就当没有 */
+function watchSleepSpan(start, end) {
+  const a = String(start || "").trim()
+  const b = String(end || "").trim()
+  const ok = (t) => /^\d{1,2}:\d{2}$/.test(t)
+  return ok(a) && ok(b) ? `${a}-${b}` : ""
+}
+
+/** 睡眠展示：总时长 + 入睡-起床；有分段时补浅睡/深睡，一眼看出睡得碎不碎 */
+function watchSleepText(total, light, deep, span) {
+  if (!total) return "-"
+  let text = formatMinutes(total)
+  if (span) text += `（${span}）`
+  if (light !== null && deep !== null) {
+    text += ` 浅睡 ${formatMinutes(light)} / 深睡 ${formatMinutes(deep)}`
+  }
+  return text
 }

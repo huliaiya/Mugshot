@@ -85,6 +85,26 @@ object ReportPayloadBuilder {
                 if (w.bpSys >= 0 && w.bpDia >= 0) put("blood_pressure", "${w.bpSys}/${w.bpDia}")
                 if (w.spo2 >= 0) put("spo2", w.spo2)
                 if (w.sleepMin >= 0) put("sleep_min", w.sleepMin)
+                // 睡眠细分：浅睡/深睡/清醒 + 入睡-起床 + 所属日期，便于插件展示"几点睡、几点起"
+                if (!w.sleepEstimated) {
+                    if (w.sleepLightMin >= 0) put("sleep_light_min", w.sleepLightMin)
+                    if (w.sleepDeepMin >= 0) put("sleep_deep_min", w.sleepDeepMin)
+                    if (w.sleepAwakeMin >= 0) put("sleep_awake_min", w.sleepAwakeMin)
+                }
+                if (w.sleepStartMin in 0..1439 && w.sleepEndMin in 0..1439) {
+                    put("sleep_start", "%02d:%02d".format(w.sleepStartMin / 60, w.sleepStartMin % 60))
+                    put("sleep_end", "%02d:%02d".format(w.sleepEndMin / 60, w.sleepEndMin % 60))
+                }
+                if (w.sleepDateKey > 20000101) {
+                    put(
+                        "sleep_date",
+                        "%04d-%02d-%02d".format(
+                            w.sleepDateKey / 10000,
+                            (w.sleepDateKey / 100) % 100,
+                            w.sleepDateKey % 100,
+                        ),
+                    )
+                }
                 w.sedentaryOn?.let { put("sedentary_on", it) }
                 w.raiseWristOn?.let { put("raise_wrist_on", it) }
             }

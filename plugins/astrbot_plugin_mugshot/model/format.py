@@ -279,9 +279,13 @@ def watch_view(p):
     hr = _non_negative(w.get("heart_rate"))
     spo2 = _non_negative(w.get("spo2"))
     sleep = _non_negative(w.get("sleep_min"))
+    sleep_light = _non_negative(w.get("sleep_light_min"))
+    sleep_deep = _non_negative(w.get("sleep_deep_min"))
+    sleep_awake = _non_negative(w.get("sleep_awake_min"))
+    sleep_span = _watch_sleep_span(w.get("sleep_start"), w.get("sleep_end"))
     bp = str(w.get("blood_pressure") or "").strip()
     heart_text = f"{_fmt_num(hr)} 次/分" if hr else "-"
-    sleep_text = format_minutes(sleep) if sleep else "-"
+    sleep_text = _watch_sleep_text(sleep, sleep_light, sleep_deep, sleep_span)
     bp_text = bp or "-"
     spo2_text = f"{_fmt_num(spo2)}%" if spo2 else "-"
     # 摘要行：全部健康项都带中文标签，避免只看到「82% · 5820 步 · 72 bpm」这种缺少语义的拼接
@@ -298,6 +302,8 @@ def watch_view(p):
         parts.append(f"血氧 {_fmt_num(spo2)}%")
     if sleep:
         parts.append(f"睡眠 {sleep_text}")
+    if sleep_light is not None and sleep_deep is not None and sleep:
+        parts.append(f"浅睡 {format_minutes(sleep_light)} / 深睡 {format_minutes(sleep_deep)}")
     if dist is not None:
         parts.append(f"距离 {dist / 1000:.1f} 公里" if dist >= 1000 else f"距离 {_fmt_num(dist)} 米")
     line = " · ".join(parts)
@@ -576,3 +582,24 @@ def usage_view(d):
         "usage_count": f"，共 {len(usage)} 个应用" if usage else "",
         "apps": apps,
     }
+
+
+def _watch_sleep_span(start, end):
+    """入睡-起床文本：服务端存的是 HH:mm，两边格式不对就当没有。"""
+    a = str(start or "").strip()
+    b = str(end or "").strip()
+    if len(a) != 5 or len(b) != 5 or ":" not in a or ":" not in b:
+        return ""
+    return f"{a}-{b}"
+
+
+def _watch_sleep_text(total, light, deep, span):
+    """睡眠展示：总时长 + 入睡-起床；有分段时再补浅睡/深睡，一眼能看出睡得碎不碎。"""
+    if not total:
+        return "-"
+    text = format_minutes(total)
+    if span:
+        text += f"（{span}）"
+    if light is not None and deep is not None:
+        text += f" 浅睡 {format_minutes(light)} / 深睡 {format_minutes(deep)}"
+    return text

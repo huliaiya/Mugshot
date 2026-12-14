@@ -99,6 +99,12 @@ type WatchInfo struct {
 	BloodPressure string `json:"blood_pressure,omitempty"`
 	SpO2          int    `json:"spo2,omitempty"`
 	SleepMin      int    `json:"sleep_min,omitempty"`
+	SleepLightMin int    `json:"sleep_light_min,omitempty"`
+	SleepDeepMin  int    `json:"sleep_deep_min,omitempty"`
+	SleepAwakeMin int    `json:"sleep_awake_min,omitempty"`
+	SleepStart    string `json:"sleep_start,omitempty"`
+	SleepEnd      string `json:"sleep_end,omitempty"`
+	SleepDate     string `json:"sleep_date,omitempty"`
 	SedentaryOn   *bool  `json:"sedentary_on,omitempty"`
 	RaiseWristOn  *bool  `json:"raise_wrist_on,omitempty"`
 	UpdatedAt     int64  `json:"updated_at,omitempty"`
