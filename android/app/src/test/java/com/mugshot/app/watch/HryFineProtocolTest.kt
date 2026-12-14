@@ -625,13 +625,50 @@ class HryFineProtocolTest {
 
     @Test
     fun sleepFallsBackToWindowWhenStagesAreZero() {
-        // 手表只回入睡 23:00(1380) 与起床 08:00(480)，跨零点求时长
+        // 手表只回入睡 23:00(1380) 与起床 08:00(480)，跨零点求时长。
+        // 这种包没有分段，不能再把总时长塞进「浅睡」字段冒充分段
         val p = ByteArray(12)
         p[2] = 0x05; p[3] = 0x64.toByte() // 1380
         p[8] = 0x01; p[9] = 0xE0.toByte() // 480
         val s = HryFineProtocol.decodeHealth(0x09, p)
-        assertEquals(540, s.sleepLightMin)
-        assertEquals(0, s.sleepDeepMin)
+        assertNull(s.sleepLightMin)
+        assertNull(s.sleepDeepMin)
+        assertEquals(540, s.sleepEstimatedMin)
+
+        val d = HryFineProtocol.parseSleepDetail(p)!!
+        assertTrue(d.estimated)
+        assertEquals(540, d.totalMin)
+        assertEquals(1380, d.startMin)
+        assertEquals(480, d.endMin)
+    }
+
+    @Test
+    fun sleepDetailKeepsStagesSpanAndDate() {
+        // 2026-11-18 入睡 23:30、起床 07:10，浅睡 300、深睡 120、清醒 10
+        val p = sleepRecord(dateHi = 0x35, dateLo = 0x72, light = 300, deep = 120, awake = 10)
+        p[2] = 0x05; p[3] = 0x82.toByte() // 1410
+        p[8] = 0x01; p[9] = 0xAE.toByte() // 430
+        val d = HryFineProtocol.parseSleepDetail(p)!!
+        assertFalse(d.estimated)
+        assertEquals(420, d.totalMin)
+        assertEquals(300, d.lightMin)
+        assertEquals(120, d.deepMin)
+        assertEquals(10, d.awakeMin)
+        assertEquals(1410, d.startMin)
+        assertEquals(430, d.endMin)
+        assertEquals(20261118, d.dateKey)
+    }
+
+    @Test
+    fun sleepWindowHelpersHandleMidnightCrossing() {
+        // 20:00-12:00 的窗口：23:00 与 07:00 都在窗口内，13:00 不在
+        assertTrue(HryFineProtocol.inSleepWindow(1200, 720, 23 * 60))
+        assertTrue(HryFineProtocol.inSleepWindow(1200, 720, 7 * 60))
+        assertFalse(HryFineProtocol.inSleepWindow(1200, 720, 13 * 60))
+        assertEquals(16 * 60, HryFineProtocol.sleepWindowSpan(1200, 720))
+        // 起止相同视为无效窗口，任何时刻都不算在窗口内
+        assertEquals(0, HryFineProtocol.sleepWindowSpan(600, 600))
+        assertFalse(HryFineProtocol.inSleepWindow(600, 600, 600))
     }
 
     @Test
