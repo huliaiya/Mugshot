@@ -314,7 +314,6 @@ type ui struct {
 	tokenDev   *widget.Entry
 	ctlResult  *widget.Label
 	trayHint   *widget.Label
-	applyTray  func(status string)
 	verLabel   *widget.Label
 	logView    *widget.Entry
 	logScroll  *container.Scroll
@@ -394,9 +393,14 @@ func main() {
 		os.Setenv("FYNE_SCALE", "1")
 	}
 	minimized := false
+	// MUGSHOT_GUI_NO_TRAY=1 或 --no-tray 可完全跳过托盘（排查托盘/DBus 相关卡顿时用）。
+	noTray := os.Getenv("MUGSHOT_GUI_NO_TRAY") != ""
 	for _, arg := range os.Args[1:] {
-		if arg == "--minimized" || arg == "-minimized" {
+		switch arg {
+		case "--minimized", "-minimized":
 			minimized = true
+		case "--no-tray", "-no-tray":
+			noTray = true
 		}
 	}
 	if msg := displayProblem(); msg != "" {
@@ -453,46 +457,85 @@ func main() {
 
 	u.startPolling()
 
-	// 先按"无托盘"兜底：关窗即退出；托盘可用性放到后台探测完成后再切换。
-	// 原来在主线程同步连 DBus，会话总线握手一旦挂起（无读超时）会冻结界面，
-	// 弹出"强行停止 / 等待"的无响应框；阻塞探测因此移到后台 goroutine，
-	// 结果再通过 fyne.Do 回主线程安装托盘与关闭拦截。
+	// 托盘：先用带超时的探测确认会话总线与 StatusNotifier 宿主都健康，
+	// 再在主线程安装。安装必须在 ShowAndRun 之前完成——Fyne 只在进入事件
+	// 循环时启动托盘，放在之后安装会让托盘永远不出现，窗口一旦隐藏就再
+	// 也调不出来。探测本身有 2 秒硬超时，宿主半死不活时直接放弃托盘，
+	// 避免注册托盘项的同步 DBus 调用把界面拖成"无响应"。
+	//
+	// 先按"无托盘"兜底：关闭窗口即退出，不会出现窗口藏起来却找不到的情况。
 	w.SetCloseIntercept(func() {
 		u.stop()
 		w.Close()
 	})
+	if noTray {
+		if u.trayBtn != nil {
+			u.trayBtn.Disable()
+		}
+		if u.trayHint != nil {
+			u.trayHint.SetText("已按 --no-tray / MUGSHOT_GUI_NO_TRAY 跳过托盘，关闭窗口将退出程序。")
+		}
+	} else if !trayAvailable() {
+		if u.trayBtn != nil {
+			u.trayBtn.Disable()
+		}
+		if u.trayHint != nil {
+			u.trayHint.SetText("当前桌面会话的系统托盘不可用（DBus / StatusNotifier 宿主无响应），关闭窗口将退出程序。")
+		}
+	} else if u.setupTray(a, w) {
+		if u.trayBtn != nil {
+			u.trayBtn.Enable()
+		}
+		if u.trayHint != nil {
+			u.trayHint.SetText("托盘已启用：关闭窗口只隐藏，托盘菜单可显示窗口、重启/停止/启动服务。")
+		}
+		w.SetCloseIntercept(func() { w.Hide() })
+		ensureAutostart()
+		if minimized {
+			// --minimized：登录自启动直接收进托盘，不弹主窗口。
+			// 必须等窗口真正显示之后再隐藏（ShowAndRun 内部会先 Show），
+			// 否则等于 Hide 一个还没显示的窗口，登录时窗口照样弹出来。
+			a.Lifecycle().SetOnStarted(func() { w.Hide() })
+		}
+	}
 
-	go func() {
-		// 阻塞的 DBus 会话总线探测放在后台 goroutine，不占界面线程；
-		// 探测通过后再把托盘安装、菜单与关闭拦截切回主线程执行。
-		trayOn := trayAvailable()
-		fyne.Do(func() {
-			if !trayOn {
-				if u.trayBtn != nil {
-					u.trayBtn.Disable()
-				}
-				if u.trayHint != nil {
-					u.trayHint.SetText("当前桌面会话不支持系统托盘（缺少 DBus / StatusNotifier 宿主），关闭窗口将退出程序。")
-				}
-				return
-			}
-			u.setupTray(a, w)
-			if u.trayBtn != nil {
-				u.trayBtn.Enable()
-			}
-			if u.trayHint != nil {
-				u.trayHint.SetText("托盘已启用：关闭窗口只隐藏，托盘菜单可显示窗口、重启/停止/启动服务。")
-			}
-			w.SetCloseIntercept(func() { w.Hide() })
-			ensureAutostart()
-			// --minimized：登录自启动时直接收进托盘，不弹主窗口（无托盘时仍显示窗口）
-			if minimized {
-				w.Hide()
-			}
-		})
-	}()
+	// 界面心跳看门狗：主线程若被某个同步调用挂住（典型表现是弹"无响应"），
+	// 会往 stderr（启动器写入 ~/.cache/mugshot/gui.log）留一行记录，便于排查。
+	go u.uiHeartbeatWatchdog()
 
 	w.ShowAndRun()
+}
+
+// uiHeartbeatWatchdog 每 3 秒给界面线程排一个"回声"任务，若连续多轮没有回声，
+// 说明界面线程被阻塞，向 stderr 打一行提示（正常运行永远不会打印）。
+func (u *ui) uiHeartbeatWatchdog() {
+	const period = 3 * time.Second
+	var sent, acked atomic.Int64
+	stalled := false
+	for {
+		select {
+		case <-u.quit:
+			return
+		case <-time.After(period):
+		}
+		now := time.Now().UnixNano()
+		sent.Store(now)
+		fyne.Do(func() { acked.Store(now) })
+
+		select {
+		case <-u.quit:
+			return
+		case <-time.After(2 * period):
+		}
+		if acked.Load() < sent.Load() {
+			if !stalled {
+				stalled = true
+				fmt.Fprintln(os.Stderr, "[gui] 界面线程超过 6 秒没有响应，可能卡在同步调用（DBus/systemctl/文件 IO）上")
+			}
+			continue
+		}
+		stalled = false
+	}
 }
 
 // setupTray 把窗口收进系统托盘，托盘菜单提供"显示主窗口"与"退出"。
@@ -514,7 +557,8 @@ func (u *ui) setupTray(a fyne.App, w fyne.Window) bool {
 			w.Show()
 			w.RequestFocus()
 		})
-		// 托盘里直接控制 systemd 服务，不必先打开窗口再进设置页
+		// 托盘里直接控制 systemd 服务，不必先打开窗口再进设置页。
+		// Fyne 的托盘点击回调本身已切回界面线程（runOnMain），这里直接调用即可。
 		restart := fyne.NewMenuItem("重启服务", func() { u.controlService("restart", "重启服务") })
 		stop := fyne.NewMenuItem("停止服务", func() { u.controlService("stop", "停止服务") })
 		start := fyne.NewMenuItem("启动服务", func() { u.controlService("start", "启动服务") })
@@ -534,13 +578,15 @@ func (u *ui) setupTray(a fyne.App, w fyne.Window) bool {
 			quit,
 		))
 	}
-	u.applyTray = apply
 	apply("服务状态：检测中…")
 
 	// 托盘菜单里的服务状态随健康检查结果刷新，开着窗口时也能一眼看到服务是否在跑。
+	// 这里在后台 goroutine 里直接下发菜单（同步 DBus 调用），且只在状态翻转时才
+	// 重发，既不会把界面线程卡住，也不会每 10 秒白做一次 DBus 往返。
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
+		last := ""
 		for {
 			select {
 			case <-u.quit:
@@ -550,11 +596,11 @@ func (u *ui) setupTray(a fyne.App, w fyne.Window) bool {
 				if u.online.Load() {
 					status = "服务状态：运行中"
 				}
-				fyne.Do(func() {
-					if u.applyTray != nil {
-						u.applyTray(status)
-					}
-				})
+				if status == last {
+					continue
+				}
+				last = status
+				apply(status)
 			}
 		}
 	}()
@@ -1300,14 +1346,31 @@ const (
 	deviceOfflineInterval = 6 * time.Second
 	// 运行日志自动刷新间隔：仅当日志页可见时生效，5 秒拉取一次最新 journal。
 	logAutoInterval = 5 * time.Second
+	// 服务状态（systemctl is-active）后台采集间隔，供界面读缓存。
+	serviceStateInterval = 6 * time.Second
 )
 
 func (u *ui) startPolling() {
 	go u.healthLoop()
 	go u.deviceLoop()
 	go u.logLoop()
+	go u.serviceStateLoop()
 	// 启动即加载一次日志，避免首访运行日志页时空白或需手动点击。
 	u.refreshRunLog()
+}
+
+// serviceStateLoop 后台定时采集 systemctl 状态，界面只读缓存，
+// 避免 systemctl 的 3 秒超时把界面线程卡住。
+func (u *ui) serviceStateLoop() {
+	refreshServiceStateCache()
+	for {
+		select {
+		case <-u.quit:
+			return
+		case <-time.After(serviceStateInterval):
+			refreshServiceStateCache()
+		}
+	}
 }
 
 func (u *ui) healthLoop() {

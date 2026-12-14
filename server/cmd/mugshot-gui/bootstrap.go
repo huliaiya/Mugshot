@@ -291,10 +291,17 @@ func (u *ui) showInstallOffer(show bool) {
 		switch {
 		case !serverInstalled():
 			state = "install"
-		case serviceState() == "active":
-			state = "unreachable"
 		default:
-			state = "installed"
+			// 服务状态读后台缓存：界面线程里执行 systemctl 会卡住整个窗口。
+			svc, ok := serviceStateCached()
+			if !ok {
+				return
+			}
+			if svc == "active" {
+				state = "unreachable"
+			} else {
+				state = "installed"
+			}
 		}
 	}
 	if state == u.installOffer {

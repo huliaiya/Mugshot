@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -123,6 +124,30 @@ func discoverServerURL() string {
 	}
 	wg.Wait()
 	return found
+}
+
+// 服务状态的缓存快照。systemctl is-active 最长会卡满 3 秒超时，
+// 在界面线程里直接调用（离线时每 2 秒一次）足以把窗口拖成"无响应"；
+// 因此改为后台定时采集，界面只读缓存。
+var (
+	svcStateVal atomic.Value // string
+	svcStateOK  atomic.Bool
+)
+
+// serviceStateCached 返回后台采集到的 systemctl 状态；ok=false 表示还没采到，
+// 调用方应保持现有界面不变，等下一轮刷新。
+func serviceStateCached() (string, bool) {
+	if !svcStateOK.Load() {
+		return "", false
+	}
+	s, _ := svcStateVal.Load().(string)
+	return s, true
+}
+
+// refreshServiceStateCache 采集一次服务状态并写入缓存（只在后台 goroutine 调用）。
+func refreshServiceStateCache() {
+	svcStateVal.Store(serviceState())
+	svcStateOK.Store(true)
 }
 
 // serviceState 返回 systemctl is-active 的结果（active/inactive/failed…），
