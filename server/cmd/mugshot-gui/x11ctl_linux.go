@@ -58,6 +58,41 @@ static int mugshot_name_matches(Display *dpy, Window w, const char *title) {
 	return ok;
 }
 
+// mugshot_is_normal_visible 判断窗口是不是"看得见的普通窗口"：
+// 已映射、且 _NET_WM_WINDOW_TYPE 为 NORMAL（未声明类型的按普通窗口处理）。
+// Fyne 启动托盘时会额外创建一个隐藏的 SystrayMonitor 窗口，同名进程里有多个
+// 顶层窗口，必须只挑真正显示的那个，否则最小化/最大化会作用到看不见的窗口上，
+// 用户点了按钮毫无反应。
+static int mugshot_is_normal_visible(Display *dpy, Window w) {
+	XWindowAttributes attrs;
+	if (XGetWindowAttributes(dpy, w, &attrs) == 0) {
+		return 0;
+	}
+	if (attrs.map_state != IsViewable) {
+		return 0;
+	}
+	Atom typeAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE", False);
+	Atom normalAtom = XInternAtom(dpy, "_NET_WM_WINDOW_TYPE_NORMAL", False);
+	Atom type = 0;
+	int fmt = 0;
+	unsigned long items = 0, after = 0;
+	unsigned char *prop = NULL;
+	int ok = 1;
+	if (XGetWindowProperty(dpy, w, typeAtom, 0, 8, False, XA_ATOM,
+			&type, &fmt, &items, &after, &prop) == Success && prop) {
+		ok = 0;
+		Atom *list = (Atom *)prop;
+		for (unsigned long i = 0; i < items; i++) {
+			if (list[i] == normalAtom) {
+				ok = 1;
+				break;
+			}
+		}
+		XFree(prop);
+	}
+	return ok;
+}
+
 static Window mugshot_find_window(Display *dpy, Window root, const char *title, long pid, int depth) {
 	if (depth > 3) {
 		return 0;
@@ -71,7 +106,7 @@ static Window mugshot_find_window(Display *dpy, Window root, const char *title, 
 	Window found = 0;
 	for (unsigned int i = 0; i < n && !found; i++) {
 		Window w = children[i];
-		if (mugshot_name_matches(dpy, w, title)) {
+		if (mugshot_name_matches(dpy, w, title) && mugshot_is_normal_visible(dpy, w)) {
 			long wpid = mugshot_window_pid(dpy, w);
 			if (pid <= 0 || wpid == 0 || wpid == pid) {
 				found = w;
@@ -84,6 +119,42 @@ static Window mugshot_find_window(Display *dpy, Window root, const char *title, 
 		XFree(children);
 	}
 	return found;
+}
+
+// mugshot_has_system_controls 读 _NET_WM_ALLOWED_ACTIONS：窗口管理器允许
+// 最小化 + 双向最大化时，说明系统标题栏本来就有这套按钮，软件里不必再画一遍。
+// 返回 1=有，0=没有，-1=没有 X11 显示（Wayland 由合成器提供装饰）。
+static int mugshot_has_system_controls(const char *title, long pid) {
+	Display *dpy = XOpenDisplay(NULL);
+	if (!dpy) {
+		return -1;
+	}
+	Window w = mugshot_find_window(dpy, DefaultRootWindow(dpy), title, pid, 0);
+	if (!w) {
+		XCloseDisplay(dpy);
+		return 0;
+	}
+	Atom allowed = XInternAtom(dpy, "_NET_WM_ALLOWED_ACTIONS", False);
+	Atom wantMin = XInternAtom(dpy, "_NET_WM_ACTION_MINIMIZE", False);
+	Atom wantMaxH = XInternAtom(dpy, "_NET_WM_ACTION_MAXIMIZE_HORZ", False);
+	Atom wantMaxV = XInternAtom(dpy, "_NET_WM_ACTION_MAXIMIZE_VERT", False);
+	Atom type = 0;
+	int fmt = 0;
+	unsigned long items = 0, after = 0;
+	unsigned char *prop = NULL;
+	int hasMin = 0, hasMaxH = 0, hasMaxV = 0;
+	if (XGetWindowProperty(dpy, w, allowed, 0, 64, False, XA_ATOM,
+			&type, &fmt, &items, &after, &prop) == Success && prop) {
+		Atom *list = (Atom *)prop;
+		for (unsigned long i = 0; i < items; i++) {
+			if (list[i] == wantMin) hasMin = 1;
+			if (list[i] == wantMaxH) hasMaxH = 1;
+			if (list[i] == wantMaxV) hasMaxV = 1;
+		}
+		XFree(prop);
+	}
+	XCloseDisplay(dpy);
+	return (hasMin && hasMaxH && hasMaxV) ? 1 : 0;
 }
 
 static int mugshot_iconify(const char *title, long pid) {
@@ -165,6 +236,22 @@ func windowToggleMaximize() error {
 	title := C.CString(windowTitle)
 	defer C.free(unsafe.Pointer(title))
 	return windowResult(int(C.mugshot_toggle_maximize(title, C.long(os.Getpid()))))
+}
+
+// systemWindowControls 判断系统标题栏是否已经提供"最小化 + 最大化/还原"按钮。
+// 有就不用再在软件里画一套；没有（精简 WM 只给关闭按钮）才保留自绘控制条。
+// 没有 X11 显示时按"有"处理：Wayland 下装饰由合成器提供，软件也控制不了。
+func systemWindowControls() bool {
+	title := C.CString(windowTitle)
+	defer C.free(unsafe.Pointer(title))
+	switch int(C.mugshot_has_system_controls(title, C.long(os.Getpid()))) {
+	case 1:
+		return true
+	case -1:
+		return true
+	default:
+		return false
+	}
 }
 
 func windowResult(rc int) error {

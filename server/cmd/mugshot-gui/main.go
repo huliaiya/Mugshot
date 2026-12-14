@@ -1241,9 +1241,10 @@ func (u *ui) build() fyne.CanvasObject {
 		}
 	}
 
-	// ---- 窗口控制条 ----
-	// 部分桌面环境的标题栏只给一个关闭按钮，这里自带最小化 / 最大化 / 收进托盘，
-	// 保证任何环境下都能正常操作窗口。
+	// ---- 窗口控制条（仅在系统标题栏缺按钮时才显示）----
+	// 桌面标题栏本来就带最小化/最大化时，用系统那套就好（和 QQ 一样：
+	// 点一下最大化、再点一下还原，最小化就进后台）；只有精简 WM 的标题栏
+	// 只剩一个关闭按钮时，这里才补一条自绘控制栏，保证任何环境都能操作窗口。
 	u.winHint = widget.NewLabel("")
 	u.winHint.Wrapping = fyne.TextWrapWord
 	winBtns := container.NewHBox(
@@ -1255,19 +1256,35 @@ func (u *ui) build() fyne.CanvasObject {
 			u.win.Hide()
 		}
 	})
-	// 窗口控制能力探测要连一次 X11（XOpenDisplay），在 XWayland 或缺显示的会话下
-	// 可能阻塞；放到后台 goroutine 完成、结果再回主线程更新，避免 build 阶段卡住
-	// 界面事件循环而触发"无响应"。
+	winBar := container.NewHBox(u.winHint, layout.NewSpacer(), winBtns, u.trayBtn)
+
+	// 探测要等窗口被 WM 接管（_NET_WM_ALLOWED_ACTIONS 才会出现），所以放到后台
+	// 重试几次；连 X11 也可能阻塞，绝不能在 build/界面线程里做。
 	go func() {
-		if windowControlsSupported() {
+		for i := 0; i < 5; i++ {
+			time.Sleep(800 * time.Millisecond)
+			if !systemWindowControls() {
+				continue
+			}
+			// 系统标题栏已经有最小化 / 最大化：撤掉自绘按钮，
+			// 托盘入口只在托盘真的可用时保留，否则整条收起来。
+			fyne.Do(func() {
+				if u.trayBtn == nil || u.trayBtn.Disabled() {
+					winBar.Hide()
+					return
+				}
+				winBtns.Hide()
+			})
 			return
 		}
-		fyne.Do(func() {
-			winBtns.Hide()
-			u.winHint.SetText("当前会话不支持窗口最小化 / 最大化，请使用系统标题栏。")
-		})
+		// 系统标题栏没有这些按钮：保留自绘栏，但要先确认 X11 真的能操作窗口。
+		if !windowControlsSupported() {
+			fyne.Do(func() {
+				winBtns.Hide()
+				u.winHint.SetText("当前会话无法控制窗口大小，请使用系统标题栏。")
+			})
+		}
 	}()
-	winBar := container.NewHBox(u.winHint, layout.NewSpacer(), winBtns, u.trayBtn)
 
 	return container.NewBorder(winBar, nil, nil, nil, u.tabs)
 }
