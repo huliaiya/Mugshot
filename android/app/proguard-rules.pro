@@ -4,6 +4,11 @@
 # 混淆或裁掉会让模块在设置进程里直接不加载，必须整包保留。
 -keep class com.mugshot.app.xposed.** { *; }
 -keep class com.mugshot.app.MugshotApp { *; }
+# MugshotEntryHolder 运行时由 DexClassLoader（父加载器=设置进程宿主加载器）从模块 APK 按类名加载，
+# 其父类必须写成宿主认识的 androidx.recyclerview.widget.RecyclerView$ViewHolder 原名，不能被 R8
+# 混淆成 a0 之类（否则重新加载时会解析到模块包内那份混淆副本，与宿主类不兼容 → ClassCastException）。
+-keep class androidx.recyclerview.widget.RecyclerView$ViewHolder { *; }
+-dontwarn androidx.recyclerview.**
 
 # ShizukuHelper 反射调用 rikka.shizuku.Shizuku.newProcess（库内 private 方法）。
 # 注意 Maven 坐标是 dev.rikka.shizuku，但 Java 包名是 rikka.shizuku，keep 要写包名。

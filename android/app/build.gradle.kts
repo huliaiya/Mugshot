@@ -14,13 +14,13 @@ android {
         // versionCode 每次发版都要递增：与已安装版本相同时系统会拒绝覆盖安装
         // 只保留中英两种语言资源：Material/AndroidX 自带几十种语言，arsc 里占了不少体积
         resourceConfigurations += listOf("zh", "en")
-        versionCode = 65
+        versionCode = 66
 
         // 展示版本号与发布 tag 对齐；dev 构建沿用最近一次发布的版本号
         val gitHash = (project.findProperty("gitHash") as String?)?.takeIf { it.isNotBlank() } ?: "dev"
         // 更新检查用的发布版本号（tag 构建传 -PgitTag=<x.y.z>，非 tag 构建为 0.0.0）
         val gitTag = (project.findProperty("gitTag") as String?)?.takeIf { it.isNotBlank() } ?: "0.0.0"
-        versionName = if (gitTag != "0.0.0") gitTag else "1.2.52"
+        versionName = if (gitTag != "0.0.0") gitTag else "1.2.53"
         buildConfigField("String", "GIT_HASH", "\"$gitHash\"")
         buildConfigField("String", "GIT_TAG", "\"$gitTag\"")
     }
