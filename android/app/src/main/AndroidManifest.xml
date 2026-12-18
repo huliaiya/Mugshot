@@ -40,15 +40,14 @@
         android:theme="@style/Theme.Mugshot"
         android:usesCleartextTraffic="true">
 
-        <!-- LSPosed 模块声明：
-             - 勾选「系统」作用域：自动授予 Mugshot 使用情况访问权限；
-             - 勾选「设置」作用域：在设置主页顶部注入 Mugshot 快捷入口卡片。 -->
+        <!-- LSPosed 模块声明：只挂系统作用域（system_server），自动授予 Mugshot
+             使用情况访问权限；不再声明/挂载任何设置应用作用域。 -->
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="系统作用域自动放行使用情况访问权限；设置作用域在设置主页顶部注入 Mugshot 快捷入口" />
+            android:value="系统作用域自动放行使用情况访问权限（仅 Hook system_server，不改动设置应用）" />
         <meta-data
             android:name="xposedminversion"
             android:value="82" />
