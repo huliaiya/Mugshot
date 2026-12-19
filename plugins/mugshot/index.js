@@ -22,12 +22,14 @@ import {
   formatShortTime,
   formatAgo,
   formatMinutes,
-  maskDeviceID,
   pluginFooter,
   sortDevicesByUsage,
   reportTimestamp,
+  foregroundText,
+  batteryLevel,
+  usageApps,
 } from "./model/format.js"
-import { getBackdrop } from "./model/backdrop.js"
+import { getBackdrop, stopBackdrop } from "./model/backdrop.js"
 import { FIXED_HELP_PREFIX, commandAlias, cmd, isFixedAction } from "./model/alias.js"
 import { checkForUpdate, updatePlugin, silentCheck, updateViaHost, updateLogViaHost } from "./model/updater.js"
 
@@ -57,7 +59,7 @@ export class Mugshot extends plugin {
       task: [
         {
           name: "Mugshot 每日更新检查",
-          cron: "0 12 9 * * *",
+          cron: "0 0 9 * * *",
           fnc: "dailyUpdateCheck",
           log: false,
         },
@@ -76,7 +78,10 @@ export class Mugshot extends plugin {
 
   /** 插件初始化：启动 WebSocket 订阅、登记热重载资源回收、延迟做一次更新检查 */
   async init() {
-    this.addCleanup(() => server.close())
+    this.addCleanup(() => {
+      server.close()
+      stopBackdrop()
+    })
     server.startWs().catch(err => logger.debug(`[Mugshot] WS 启动失败: ${err?.message}`))
     if (config.auto_update_check) {
       setTimeout(() => silentCheck(), 20 * 1000)
@@ -233,28 +238,22 @@ export class Mugshot extends plugin {
     } catch (err) {
       return this.#renderError("设备列表获取失败", err.message)
     }
-    const devices = resp.devices || []
+    const devices = sortDevicesByUsage(resp.devices || [])
     if (!devices.length) {
       return this.#renderError("暂无设备", "还没有任何 Android 设备接入，请先安装并配置 Mugshot App。")
     }
     const rows = devices.map(d => {
       const payload = d?.last_report?.payload || {}
-      const usage = Array.isArray(payload.usage_24h) ? payload.usage_24h : []
-      const total = usage.reduce((sum, u) => sum + (Number(u?.min) || 0), 0)
-      const max = usage.reduce((m, u) => Math.max(m, Number(u?.min) || 0), 1)
+      const apps = usageApps(payload)
+      const total = (payload.usage_24h || []).reduce((sum, u) => sum + (Number(u?.min) || 0), 0)
       return {
         device_name: d.device_name || d.device_id,
         device_model: d.model || "未知型号",
         online: !!d.online,
         report_time_text: reportTimestamp(d) ? formatAgo(reportTimestamp(d)) : "从未上报",
-        has_data: usage.length > 0,
+        has_data: apps.length > 0,
         total_text: formatMinutes(total),
-        apps: usage.map(u => ({
-          app: u.app || u.pkg || "未知应用",
-          time: formatMinutes(u.min),
-          count_text: typeof u.count === "number" && u.count > 0 ? `${u.count}次` : "",
-          width: Math.min(100, Math.max(6, Math.round(((Number(u.min) || 0) / max) * 100))),
-        })),
+        apps,
       }
     })
     const data = {
@@ -419,7 +418,8 @@ export class Mugshot extends plugin {
     } catch (err) {
       return this.#renderError("设备列表获取失败", err.message)
     }
-    const devices = resp.devices || []
+    // 浅拷贝一层再合并实时快照，避免改到服务端客户端缓存里的设备数组
+    const devices = (resp.devices || []).map(d => ({ ...d }))
     if (!devices.length) {
       return this.#renderError("暂无设备", "还没有任何 Android 设备接入，请先安装并配置 Mugshot App。")
     }
@@ -446,7 +446,8 @@ export class Mugshot extends plugin {
     const online = devices.filter(d => d.online)
     if (!online.length) return { live: 0, degraded: 0 }
     const results = await Promise.allSettled(
-      online.map(d => server.getStatus(d.device_name || d.device_id, true)),
+      // 优先用 device_id：设备名可能重复或含特殊字符，ID 查询不会串台
+      online.map(d => server.getStatus(d.device_id || d.device_name, true)),
     )
     let live = 0
     let degraded = 0
@@ -469,7 +470,9 @@ export class Mugshot extends plugin {
   async #renderAllStatus(devices, live, cooldownNote = "", refresh = null) {
     const rows = sortDevicesByUsage(devices).map(allStatusView)
     let liveHint = `已实时刷新各设备上报；单台可发 ${cmd("查看")} <设备名>`
-    if (live && refresh && refresh.degraded > 0) {
+    if (live && refresh && refresh.live === 0 && refresh.degraded === 0) {
+      liveHint = `当前没有在线设备，已展示最近一次上报快照；单台可发 ${cmd("查看")} <设备名>`
+    } else if (live && refresh && refresh.degraded > 0) {
       liveHint = `已触发实时上报，${refresh.degraded} 台未实时返回（冷却中或响应超时），已展示最近数据；单台可发 ${cmd("查看")} <设备名>`
     }
     const data = {
@@ -596,10 +599,12 @@ function updateCardData(title, message) {
 /** 设备 -> 列表卡片行数据（含电池/前台应用摘要） */
 function listView(d) {
   const p = d?.last_report?.payload || {}
+  const hasReport = Object.keys(p).length > 0
+  const level = batteryLevel(p)
   return {
     ...deviceView(d),
-    batteryText: typeof p.battery_level === "number" ? `${p.battery_level}%` : "无数据",
-    appText: p.foreground_app || p.foreground_package || "无数据",
+    batteryText: level === null ? "无数据" : `${level}%`,
+    appText: hasReport ? foregroundText(p) : "无数据",
   }
 }
 

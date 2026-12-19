@@ -30,6 +30,10 @@ const DEFAULT = {
   auto_update_check: true,
   // 设备选择按钮每行个数（每行最多 10，总行数最多 5）
   device_btn_per_row: 5,
+  // 卡片随机背景图开关；关闭后固定使用随机深色渐变底
+  random_backdrop_image: true,
+  // 随机背景图接口地址（留空用默认 https://t.alcy.cc/mp）
+  backdrop_api: "",
 }
 
 const { config, configSave } = await makeConfig(PLUGIN_NAME, DEFAULT, {}, { watch: true })

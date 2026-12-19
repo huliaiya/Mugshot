@@ -46,13 +46,15 @@ git clone -b main https://github.com/huliaiya/Mugshot.git mugshot
 | `fresh_timeout_ms` | `8000` | 等待设备按需上报的超时（毫秒） |
 | `fresh_cooldown_ms` | `10000` | 同一用户重复触发实时上报的最小间隔（毫秒），冷却期内自动展示缓存数据 |
 | `device_btn_per_row` | `5` | 设备选择卡片每行放几个按钮（最多 10） |
+| `random_backdrop_image` | `true` | 卡片随机背景图开关；关闭后固定使用随机深色渐变底 |
+| `backdrop_api` | 空 | 随机背景图接口地址，留空用默认 `https://t.alcy.cc/mp` |
 | `github_repo` | `huliaiya/Mugshot` | 插件更新时若插件目录的 git 没有 origin，则回退到此仓库拉取 main 分支（格式 `owner/repo`） |
 | `github_mirror` | 空 | GitHub 加速地址（完整克隆地址或前缀）；直连失败时也会自动尝试公共镜像 |
 | `auto_update_check` | `true` | 启动时与每日 9 点检查更新（仅写日志提示，不自动更新） |
 
 ### 锅巴面板（Guoba）
 
-若已安装锅巴面板（guoba-plugin-next），插件会在面板中注册"服务端连接""查询行为""更新"三组可视化字段，并提供"测试连接"按钮：用表单里填写的地址与 Token 请求一次服务端 `/health`，验证连通性。在面板里修改服务端地址或 Token 并保存后，插件会自动断开旧订阅并按新配置重连。
+若已安装锅巴面板（guoba-plugin-next），插件会在面板中注册"服务端连接""查询行为""卡片外观""更新"等可视化字段，并提供"测试连接"按钮：用表单里填写的地址与 Token 请求一次服务端 `/health`，验证连通性。在面板里修改服务端地址或 Token 并保存后，插件会自动断开旧订阅并按新配置重连；修改随机背景图开关或接口地址后立即按新配置重新预取背景。
 
 ## 指令
 
@@ -86,7 +88,7 @@ git clone -b main https://github.com/huliaiya/Mugshot.git mugshot
 - `#群主在干嘛` 与 `#群主列表` 的设备卡片在 QQBot 适配器下附带设备按钮，点击即查看对应单台
 - 所有回复均优先渲染为图片；QQBot 适配器下附带可点击按钮，其他协议端自动降级为纯图片
 - 渲染走三级渲染链：`e.runtime.render` → 宿主 `lib/puppeteer/puppeteer.js`（huli-plugins 同款，绕开 runtime 依赖）→ `Bot.renderer`；宿主能渲染其他插件的图即可渲染本插件图
-- 卡片风格为随机背景图（`https://t.alcy.cc/mp`，5 分钟自动更换，获取失败回退渐变底色）+ 半透明毛玻璃面板 + 彩色文字：每张卡片随机一组色板，标题渐变字、标签与数值按色板着色
+- 卡片风格为随机背景图（默认 `https://t.alcy.cc/mp`，5 分钟自动更换，按文件头识别 webp/png/jpeg/gif；获取失败回退渐变底色并 40 秒后重试；可在面板关闭或更换接口）+ 半透明毛玻璃面板 + 彩色文字：每张卡片随机一组色板，标题渐变字、标签与数值按色板着色
 - 出图为 PNG 并按 2 倍缩放渲染（zoom: 2），文字清晰无压缩噪点
 - 实时上报有冷却（`fresh_cooldown_ms`），同一用户短时间内重复触发会自动展示缓存数据，避免频繁唤醒手机
 

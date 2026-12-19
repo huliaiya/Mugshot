@@ -202,7 +202,9 @@ class ServerClient {
       const age = Date.now() - this.cacheTs
       const usable = (this.wsState === "open" && age < CACHE_MAX_AGE_MS) || age < 30_000
       if (usable && this.devicesCache.length) {
-        return { devices: this.devicesCache, count: this.devicesCache.length, cached: true }
+        // 返回浅拷贝，避免调用方（如实时刷新合并快照）直接改到 WS 缓存里的数组
+        const devices = this.devicesCache.map(d => ({ ...d }))
+        return { devices, count: devices.length, cached: true }
       }
     }
     const data = await this.request("/devices")

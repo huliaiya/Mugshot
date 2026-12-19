@@ -13,6 +13,7 @@
 import { config, configSave } from "./model/config.js"
 import server, { normalizeScheme } from "./model/server.js"
 import { commandAlias, normalizeAlias } from "./model/alias.js"
+import { restartBackdrop } from "./model/backdrop.js"
 
 /* global logger */
 
@@ -27,6 +28,8 @@ const FIELD_FRESH_COOLDOWN = "fresh_cooldown_ms"
 const FIELD_BTN_PER_ROW = "device_btn_per_row"
 const FIELD_GITHUB_REPO = "github_repo"
 const FIELD_AUTO_UPDATE = "auto_update_check"
+const FIELD_BACKDROP_IMAGE = "random_backdrop_image"
+const FIELD_BACKDROP_API = "backdrop_api"
 
 /** 数值字段：容错解析并夹在合法区间内 */
 function num(value, def, min, max) {
@@ -65,6 +68,8 @@ function currentData() {
     [FIELD_BTN_PER_ROW]: num(config.device_btn_per_row, 5, 1, 10),
     [FIELD_GITHUB_REPO]: String(config.github_repo ?? "").trim(),
     [FIELD_AUTO_UPDATE]: config.auto_update_check !== false,
+    [FIELD_BACKDROP_IMAGE]: config.random_backdrop_image !== false,
+    [FIELD_BACKDROP_API]: String(config.backdrop_api ?? "").trim(),
   }
 }
 
@@ -178,6 +183,25 @@ const schemas = [
     },
   },
   {
+    label: "卡片外观",
+    component: "SOFT_GROUP_BEGIN",
+  },
+  {
+    field: FIELD_BACKDROP_IMAGE,
+    label: "随机背景图",
+    bottomHelpMessage: "开启后卡片使用远程随机背景图（5 分钟换一张）；关闭后固定使用深色渐变底",
+    component: "Switch",
+  },
+  {
+    field: FIELD_BACKDROP_API,
+    label: "背景图接口",
+    bottomHelpMessage: "留空使用默认接口 https://t.alcy.cc/mp；可填自定义随机图片地址",
+    component: "Input",
+    componentProps: {
+      placeholder: "https://t.alcy.cc/mp",
+    },
+  },
+  {
     label: "更新",
     component: "SOFT_GROUP_BEGIN",
   },
@@ -287,6 +311,12 @@ export function supportGuoba() {
         if (FIELD_AUTO_UPDATE in data) {
           patch[FIELD_AUTO_UPDATE] = bool(data[FIELD_AUTO_UPDATE], config.auto_update_check !== false)
         }
+        if (FIELD_BACKDROP_IMAGE in data) {
+          patch[FIELD_BACKDROP_IMAGE] = bool(data[FIELD_BACKDROP_IMAGE], config.random_backdrop_image !== false)
+        }
+        if (FIELD_BACKDROP_API in data) {
+          patch[FIELD_BACKDROP_API] = String(data[FIELD_BACKDROP_API] ?? "").trim()
+        }
 
         const before = currentData()
         Object.assign(config, patch)
@@ -311,6 +341,12 @@ export function supportGuoba() {
             .restartWs()
             .catch(err => logger.debug(`[Mugshot] 面板保存后重连订阅失败: ${err.message}`))
         }
+        const backdropChanged =
+          (patch[FIELD_BACKDROP_IMAGE] !== undefined &&
+            patch[FIELD_BACKDROP_IMAGE] !== before[FIELD_BACKDROP_IMAGE]) ||
+          (patch[FIELD_BACKDROP_API] !== undefined &&
+            patch[FIELD_BACKDROP_API] !== before[FIELD_BACKDROP_API])
+        if (backdropChanged) restartBackdrop()
         return Result.ok({}, "保存成功~")
       },
       actions: {

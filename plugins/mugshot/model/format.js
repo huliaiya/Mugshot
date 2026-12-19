@@ -327,7 +327,6 @@ export function allStatusView(d) {
   const p = d?.last_report?.payload || {}
   const level = batteryLevel(p)
   const usage = Array.isArray(p.usage_24h) ? p.usage_24h : []
-  const usageMax = usage.reduce((m, u) => Math.max(m, Number(u?.min) || 0), 1)
   return {
     ...deviceView(d),
     ...watchView(p),
@@ -343,13 +342,20 @@ export function allStatusView(d) {
     report_time_text: reportTimestamp(d) ? formatAgo(reportTimestamp(d)) : "从未上报",
     usage_total: usage.length ? formatMinutes(usage.reduce((sum, u) => sum + (Number(u?.min) || 0), 0)) : "",
     usage_count: usage.length ? `，共 ${usage.length} 个应用` : "",
-    usage: [...usage].sort((a, b) => (Number(b?.min) || 0) - (Number(a?.min) || 0)).map(u => ({
-      app: u?.app || u?.pkg || "未知应用",
-      time: formatMinutes(u?.min),
-      count_text: typeof u?.count === "number" && u.count > 0 ? `${u.count}次` : "",
-      width: Math.min(100, Math.max(6, Math.round(((Number(u?.min) || 0) / usageMax) * 100))),
-    })),
+    usage: usageApps(p),
   }
+}
+
+/** 最近 24 小时使用列表：按前台时长倒序，附带占比条宽度，供全部设备卡与统计卡共用 */
+export function usageApps(payload) {
+  const usage = Array.isArray(payload?.usage_24h) ? payload.usage_24h : []
+  const max = usage.reduce((m, u) => Math.max(m, Number(u?.min) || 0), 1)
+  return [...usage].sort((a, b) => (Number(b?.min) || 0) - (Number(a?.min) || 0)).map(u => ({
+    app: u?.app || u?.pkg || "未知应用",
+    time: formatMinutes(u?.min),
+    count_text: typeof u?.count === "number" && u.count > 0 ? `${u.count}次` : "",
+    width: Math.min(100, Math.max(6, Math.round(((Number(u?.min) || 0) / max) * 100))),
+  }))
 }
 
 /** 设备近 24 小时使用总分钟数；没有使用数据按 0 处理 */
